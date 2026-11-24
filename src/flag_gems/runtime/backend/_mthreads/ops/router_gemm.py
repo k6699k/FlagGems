@@ -233,7 +233,7 @@ class _RouterTuner(LibTuner.get("flagtune")):
     prune_configs_by={"early_config_prune": _prune_router},
     post_hook=_router_bench_post_hook,
     flagtune_op_name="router_gemm",
-    flagtune_expand_op_name="router_gemm",
+    flagtune_expand_op_name="router_gemm_mthreads",
     flagtune_op_id="flaggems/router_gemm",
     flagtune_variant="gemm",
     flagtune_dtype_resolver=lambda args: (
