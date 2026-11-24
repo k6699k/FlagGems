@@ -24,6 +24,8 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
 
+from .gemm_common import small_m_nt_gemv_kernel
+
 # Reuse the warp-specialized mm building blocks.  addmm is a single GEMM with
 # a bias epilogue, so it shares the tuned 256x256x64 tile pipeline, the
 # column-panel rasterization and the TLE producer with mm; only the consumer
@@ -82,6 +84,47 @@ _ADDMM_TLE_ON = (
     and is_tle_supported(_ADDMM_TLE_PRIMITIVES)
 )
 
+# Direct GEMV configurations for the M=1/2 shapes in the model catalog.  The
+# common NT layout has a physical [N, K] allocation, so one program can reduce
+# a contiguous weight row without materializing the logical KxN view.  The
+# N=4 configuration is also validated for a contiguous NN operand.
+_NT_GEMV_CONFIGS = {
+    (1, 64, 4096): (1, 2048, 4),
+    (2, 64, 4096): (1, 2048, 4),
+    (1, 256, 2048): (1, 1024, 2),
+    (1, 4096, 128): (16, 128, 4),
+    (1, 4, 16384): (1, 4096, 8),
+}
+
+# For these very wide NT matrices, materializing the logical KxN view costs
+# much more than consuming the physical [N, K] allocation directly.  Keep the
+# bypass shape-exact: for smaller outputs the existing SQMMA paths can amortize
+# their copy and are substantially faster than the generic strided kernel.
+_NT_FMA_NO_COPY_SHAPES = {
+    (100, 16160, 7168),
+    (100, 20480, 7168),
+    (100, 248320, 2048),
+}
+
+_SMALL_M_TLE_SHAPES = {
+    (16, 256, 2048),
+    (32, 512, 4096),
+    (48, 2112, 7168),
+    (63, 256, 2048),
+    (64, 16, 4096),
+    (64, 64, 4096),
+    (64, 384, 7168),
+    (64, 2560, 4096),
+    (100, 64, 4096),
+    (512, 256, 2048),
+    (512, 512, 512),
+}
+
+_SMALL_M_TLE_NT_ONLY_SHAPES = {
+    (64, 255, 2048),
+    (144, 4096, 1024),
+}
+
 
 EXPAND_CONFIG_FILENAME = os.path.normpath(
     os.path.join(os.path.dirname(__file__), "..", "addmm_mthreads_expand.yaml")
@@ -120,6 +163,360 @@ def _prepare_bias(bias, out):
         return bias, 0, 0, False, True
     bias = bias.broadcast_to(out.shape)
     return bias, bias.stride(0), bias.stride(1), False, False
+
+
+def _launch_addmm_nt_gemv(
+    bias,
+    mat1,
+    mat2,
+    out,
+    alpha,
+    beta,
+    *,
+    block_n,
+    block_k,
+    num_warps,
+):
+    m, k = mat1.shape
+    n = mat2.shape[1]
+    if out is None:
+        out = torch.empty((m, n), dtype=mat1.dtype, device=mat1.device)
+    bias, stride_bias_m, stride_bias_n, _, _ = _prepare_bias(bias, out)
+    with torch_device_fn.device(mat1.device):
+        small_m_nt_gemv_kernel[(triton.cdiv(n, block_n), 1)](
+            mat1,
+            mat2,
+            bias,
+            out,
+            alpha,
+            beta,
+            0,
+            mat1.stride(0),
+            mat1.stride(1),
+            0,
+            mat2.stride(0),
+            mat2.stride(1),
+            0,
+            stride_bias_m,
+            stride_bias_n,
+            0,
+            out.stride(0),
+            out.stride(1),
+            M=m,
+            N=n,
+            K=k,
+            BLOCK_N=block_n,
+            BLOCK_K=block_k,
+            FUSE_BIAS=True,
+            BETA_ZERO=float(beta) == 0.0,
+            num_warps=num_warps,
+            num_stages=1,
+        )
+    return out
+
+
+def _nt_gemv_config(bias, mat1, mat2, out):
+    shape = (mat1.shape[0], mat2.shape[1], mat1.shape[1])
+    config = _NT_GEMV_CONFIGS.get(shape)
+    if config is None:
+        return None
+    m, k = mat1.shape
+    n = mat2.shape[1]
+    if not (
+        mat1.dtype in (torch.float16, torch.bfloat16)
+        and mat2.dtype == mat1.dtype
+        and bias.dtype == mat1.dtype
+        and mat1.stride(0) == k
+        and mat1.stride(1) == 1
+        and (
+            (mat2.stride(0) == 1 and mat2.stride(1) == k)
+            or (shape == (1, 4, 16384) and mat2.is_contiguous())
+        )
+    ):
+        return None
+    if out is not None and not (
+        out.dtype == mat1.dtype
+        and out.device == mat1.device
+        and out.shape == (m, n)
+        and out.is_contiguous()
+        and _out_is_disjoint(out, bias, mat1, mat2)
+    ):
+        return None
+    return config
+
+
+def _out_is_disjoint(out, *inputs):
+    return out is None or all(not torch._C._overlaps(out, tensor) for tensor in inputs)
+
+
+_SMALL_M_BM = tl.constexpr(64)
+_SMALL_M_BN = tl.constexpr(64)
+_SMALL_M_K_FRAGMENT = tl.constexpr(64)
+
+
+@triton.jit
+def _small_m_bm64_bn64_bk128_s2_consumer(
+    a_reader,
+    b_reader,
+    bias,
+    out,
+    pid_m,
+    pid_n,
+    alpha,
+    beta,
+    stride_bias_m,
+    stride_bias_n,
+    stride_out_m,
+    stride_out_n,
+    M: tl.constexpr,
+    N: tl.constexpr,
+    K_TILES: tl.constexpr,
+    K_PARTS: tl.constexpr,
+    TRANS_B: tl.constexpr,
+    BIAS_IS_VECTOR: tl.constexpr,
+    BIAS_IS_SCALAR: tl.constexpr,
+    BETA_ZERO: tl.constexpr,
+):
+    accumulator = tl.zeros((_SMALL_M_BM, _SMALL_M_BN), dtype=tl.float32)
+    for k_iter in tl.range(0, K_TILES, num_stages=1):
+        a_ready = a_reader.wait(k_iter)
+        b_ready = b_reader.wait(k_iter)
+        for k_part in tl.static_range(K_PARTS):
+            a_k = a_ready.slot.a.subslice(
+                k_part * _SMALL_M_K_FRAGMENT,
+                _SMALL_M_K_FRAGMENT,
+                dim=1,
+            )
+            if TRANS_B:
+                b_k = b_ready.slot.b.subslice(
+                    k_part * _SMALL_M_K_FRAGMENT,
+                    _SMALL_M_K_FRAGMENT,
+                    dim=1,
+                )
+            else:
+                b_k = b_ready.slot.b.subslice(
+                    k_part * _SMALL_M_K_FRAGMENT,
+                    _SMALL_M_K_FRAGMENT,
+                    dim=0,
+                )
+            accumulator = tle.gpu.wgmma(a_k, b_k, accumulator, trans_b=TRANS_B)
+            accumulator = tle.gpu.wgmma_wait(0, accumulator)
+        a_reader.release(k_iter)
+        b_reader.release(k_iter)
+
+    rows = pid_m * _SMALL_M_BM + tl.arange(0, _SMALL_M_BM)
+    columns = pid_n * _SMALL_M_BN + tl.arange(0, _SMALL_M_BN)
+    mask = (rows[:, None] < M) & (columns[None, :] < N)
+    if BETA_ZERO:
+        output = accumulator * alpha
+    else:
+        if BIAS_IS_SCALAR:
+            bias_tile = tl.load(bias).to(tl.float32)
+        elif BIAS_IS_VECTOR:
+            bias_tile = tl.load(
+                bias + columns * stride_bias_n,
+                mask=columns < N,
+                other=0.0,
+            ).to(tl.float32)[None, :]
+        else:
+            bias_tile = tl.load(
+                bias + rows[:, None] * stride_bias_m + columns[None, :] * stride_bias_n,
+                mask=mask,
+                other=0.0,
+            ).to(tl.float32)
+        output = accumulator * alpha + bias_tile * beta
+    tl.store(
+        out + rows[:, None] * stride_out_m + columns[None, :] * stride_out_n,
+        output.to(out.dtype.element_ty),
+        mask=mask,
+    )
+
+
+@libentry()
+@triton.jit(do_not_specialize=["alpha", "beta"])
+def _addmm_bm64_bn64_bk128_s2_small_m_ws_kernel(
+    a_desc,
+    b_desc,
+    bias,
+    out,
+    alpha,
+    beta,
+    stride_bias_m,
+    stride_bias_n,
+    stride_out_m,
+    stride_out_n,
+    M: tl.constexpr,
+    N: tl.constexpr,
+    K: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+    NUM_SLOTS: tl.constexpr,
+    TRANS_B: tl.constexpr,
+    BIAS_IS_VECTOR: tl.constexpr,
+    BIAS_IS_SCALAR: tl.constexpr,
+    BETA_ZERO: tl.constexpr,
+):
+    pid_n = tl.program_id(0)
+    pid_m = tl.program_id(1)
+    b_rows: tl.constexpr = _SMALL_M_BN if TRANS_B else BLOCK_K
+    b_columns: tl.constexpr = BLOCK_K if TRANS_B else _SMALL_M_BN
+    a_smem = tle.gpu.alloc(
+        (NUM_SLOTS, _SMALL_M_BM, BLOCK_K),
+        dtype=a_desc.dtype,
+        scope=tle.gpu.smem,
+        nv_mma_shared_layout=True,
+    )
+    b_smem = tle.gpu.alloc(
+        (NUM_SLOTS, b_rows, b_columns),
+        dtype=b_desc.dtype,
+        scope=tle.gpu.smem,
+        nv_mma_shared_layout=True,
+    )
+    a_pipe = tle.pipe(
+        capacity=NUM_SLOTS,
+        scope="cta",
+        name="addmm_small_m_bm64_bn64_bk128_s2_a",
+        a=a_smem,
+    )
+    b_pipe = tle.pipe(
+        capacity=NUM_SLOTS,
+        scope="cta",
+        name="addmm_small_m_bm64_bn64_bk128_s2_b",
+        b=b_smem,
+    )
+    k_tiles: tl.constexpr = K // BLOCK_K
+    k_parts: tl.constexpr = BLOCK_K // _SMALL_M_K_FRAGMENT
+    tle.gpu.warp_specialize(
+        [
+            (
+                _small_m_bm64_bn64_bk128_s2_consumer,
+                (
+                    a_pipe.reader(),
+                    b_pipe.reader(),
+                    bias,
+                    out,
+                    pid_m,
+                    pid_n,
+                    alpha,
+                    beta,
+                    stride_bias_m,
+                    stride_bias_n,
+                    stride_out_m,
+                    stride_out_n,
+                    M,
+                    N,
+                    k_tiles,
+                    k_parts,
+                    TRANS_B,
+                    BIAS_IS_VECTOR,
+                    BIAS_IS_SCALAR,
+                    BETA_ZERO,
+                ),
+            ),
+            (
+                _ws_mm_producer,
+                (
+                    a_pipe.writer(),
+                    b_pipe.writer(),
+                    a_desc,
+                    b_desc,
+                    K,
+                    pid_m,
+                    pid_n,
+                    _SMALL_M_BM,
+                    _SMALL_M_BN,
+                    BLOCK_K,
+                    TRANS_B,
+                    False,
+                    False,
+                ),
+            ),
+        ],
+        worker_num_warps=[4],
+        worker_num_regs=[24],
+    )
+
+
+def _launch_addmm_bm64_bn64_bk128_s2_small_m_ws(
+    bias,
+    mat1,
+    mat2,
+    out,
+    alpha,
+    beta,
+):
+    m, k = mat1.shape
+    n = mat2.shape[1]
+    if out is None:
+        out = torch.empty((m, n), dtype=mat1.dtype, device=mat1.device)
+    bias, stride_bias_m, stride_bias_n, bias_is_vector, bias_is_scalar = _prepare_bias(
+        bias, out
+    )
+    trans_b = mat2.stride(0) == 1 and mat2.stride(1) == k
+    a_desc = TensorDescriptor.from_tensor(mat1, [64, 128])
+    if trans_b:
+        b_desc = TensorDescriptor(mat2, [n, k], [k, 1], [64, 128])
+    else:
+        b_desc = TensorDescriptor.from_tensor(mat2, [128, 64])
+    with torch_device_fn.device(mat1.device):
+        _addmm_bm64_bn64_bk128_s2_small_m_ws_kernel[
+            (triton.cdiv(n, 64), triton.cdiv(m, 64))
+        ](
+            a_desc,
+            b_desc,
+            bias,
+            out,
+            alpha,
+            beta,
+            stride_bias_m,
+            stride_bias_n,
+            out.stride(0),
+            out.stride(1),
+            M=m,
+            N=n,
+            K=k,
+            BLOCK_K=128,
+            NUM_SLOTS=2,
+            TRANS_B=trans_b,
+            BIAS_IS_VECTOR=bias_is_vector,
+            BIAS_IS_SCALAR=bias_is_scalar,
+            BETA_ZERO=float(beta) == 0.0,
+            num_warps=8,
+            num_stages=2,
+            enable_backend_opt=True,
+            disable_max_ilp_scheduler=True,
+        )
+    return out
+
+
+def _small_m_tle_eligible(bias, mat1, mat2, out):
+    m, k = mat1.shape
+    n = mat2.shape[1]
+    shape = (m, n, k)
+    trans_b = mat2.stride(0) == 1 and mat2.stride(1) == k
+    shape_supported = shape in _SMALL_M_TLE_SHAPES or (
+        shape in _SMALL_M_TLE_NT_ONLY_SHAPES and trans_b
+    )
+    if (
+        not _ADDMM_TLE_ON
+        or not shape_supported
+        or mat1.dtype not in (torch.float16, torch.bfloat16)
+        or mat2.dtype != mat1.dtype
+        or bias.dtype != mat1.dtype
+        or bias.device != mat1.device
+        or mat2.device != mat1.device
+        or not mat1.is_contiguous()
+    ):
+        return False
+    mat2_supported = mat2.is_contiguous() or trans_b
+    descriptor_strides_aligned = k % 2 == 0 and (trans_b or n % 2 == 0)
+    out_supported = out is None or (
+        out.dtype == mat1.dtype
+        and out.device == mat1.device
+        and out.shape == (m, n)
+        and out.is_contiguous()
+        and _out_is_disjoint(out, bias, mat1, mat2)
+    )
+    return mat2_supported and descriptor_strides_aligned and out_supported
 
 
 @libentry()
@@ -2370,6 +2767,44 @@ def _addmm_impl(bias, mat1, mat2, out, beta, alpha):
         return _launch_core_fp32(bias, mat1, mat2, out)
     if _matches_core_half_dot_contract(bias, mat1, mat2, out, beta, alpha):
         return _launch_core_half_dot(bias, mat1, mat2, out)
+
+    nt_gemv_config = _nt_gemv_config(bias, mat1, mat2, out)
+    if nt_gemv_config is not None:
+        block_n, block_k, num_warps = nt_gemv_config
+        return _launch_addmm_nt_gemv(
+            bias,
+            mat1,
+            mat2,
+            out,
+            alpha,
+            beta,
+            block_n=block_n,
+            block_k=block_k,
+            num_warps=num_warps,
+        )
+
+    if _small_m_tle_eligible(bias, mat1, mat2, out):
+        return _launch_addmm_bm64_bn64_bk128_s2_small_m_ws(
+            bias,
+            mat1,
+            mat2,
+            out,
+            alpha,
+            beta,
+        )
+
+    # A logical KxN tensor obtained from an NxK contiguous allocation has
+    # stride (1, K).  TensorDescriptor-based SQMMA paths currently materialize
+    # that tensor as row-major before launching, which becomes catastrophic for
+    # the wide-N validation shapes (the copy can be much larger than the GEMM).
+    # The generic kernel already consumes this K-contiguous layout directly and
+    # only copies it when a large M provides enough reuse to amortize the copy.
+    if (
+        (M, N, K) in _NT_FMA_NO_COPY_SHAPES
+        and mat2.stride(0) == 1
+        and mat2.stride(1) == K
+    ):
+        return addmm_fma(bias, mat1, mat2, alpha=alpha, beta=beta, out=out)
 
     tle_result = try_addmm_tle(bias, mat1, mat2, out, beta, alpha)
     if tle_result is not None:
