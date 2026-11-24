@@ -281,7 +281,10 @@ _HAS_TENSOR_DESCRIPTOR = (
     importlib.util.find_spec("triton.tools.tensor_descriptor") is not None
 )
 
+from .router_gemm import router_gemm
+
 __all__ = [
+    "router_gemm",
     "_adaptive_avg_pool2d_backward",
     "_adaptive_avg_pool3d_backward",
     "_amp_foreach_non_finite_check_and_unscale_",

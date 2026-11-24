@@ -1,0 +1,83 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+schema_version: 3
+op_id: flaggems/router_gemm
+
+pretune:
+  shape:
+    fields:
+      M: {type: int, min: 1}
+      N: {type: int, min: 1}
+      K: {type: int, min: 1}
+      A_layout:
+        type: str
+        default: {literal: contiguous}
+        choices: [contiguous, transposed_2d]
+      B_layout:
+        type: str
+        default: {literal: contiguous}
+        choices: [contiguous, transposed_2d]
+      Count: {type: int, required: false, min: 0, role: count}
+    identity: [M, N, K, A_layout, B_layout]
+  dispatch:
+    policy: first_match
+    explicit_variant_selection: true
+    order: [gemm]
+  benchmark:
+    tensors:
+      a: {factory: randn, shape: [M, K], dtype: runtime, layout: A_layout}
+      # Public weights are [experts, hidden]; B_layout describes that weight.
+      b: {factory: randn, shape: [N, K], dtype: runtime, layout: B_layout}
+    invoke: {kind: flag_gems_public, args: [a, b]}
+
+# Runtime pruning selects legal combinations from the operator-owned Expand space.
+variants:
+
+  gemm:
+    inputs:
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+      SXM: {min: 0}
+      SXK: {min: 0}
+      SWN: {min: 0}
+      SWK: {min: 0}
+      MAX_SPLIT: {min: 1}
+      ALLOW_SIMT: {min: 0}
+      X_ALIGNMENT: {min: 0}
+      W_ALIGNMENT: {min: 0}
+    when: {op: gt, args: [K, 0]}
+    params:
+      BM: {values: [1, 16, 32, 64]}
+      BN: {values: [2, 4, 8, 16, 32]}
+      BK: {values: [32, 64, 128, 256]}
+      GROUP_M: {values: [1, 4]}
+      SIMT: {values: [false, true]}
+      SPLIT_K: {values: [1, 2, 4, 8, 16]}
+      num_warps: {values: [4]}
+      num_stages: {values: [1, 2]}
+    features:
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
+      - {name: SXM, op: ident, args: [SXM]}
+      - {name: SXK, op: ident, args: [SXK]}
+      - {name: SWN, op: ident, args: [SWN]}
+      - {name: SWK, op: ident, args: [SWK]}
+      - {name: MAX_SPLIT, op: ident, args: [MAX_SPLIT]}
+      - {name: ALLOW_SIMT, op: ident, args: [ALLOW_SIMT]}
+      - {name: X_ALIGNMENT, op: ident, args: [X_ALIGNMENT]}
+      - {name: W_ALIGNMENT, op: ident, args: [W_ALIGNMENT]}
+      - {name: BM, op: ident, args: [BM]}
+      - {name: BN, op: ident, args: [BN]}
+      - {name: BK, op: ident, args: [BK]}
+      - {name: GROUP_M, op: ident, args: [GROUP_M]}
+      - {name: SIMT, op: ident, args: [SIMT]}
+      - {name: SPLIT_K, op: ident, args: [SPLIT_K]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: num_stages, op: ident, args: [num_stages]}
+      - {name: grid_m, op: cdiv, args: [M, BM]}
+      - {name: grid_n, op: cdiv, args: [N, BN]}
+      - {name: k_per_step, op: mul, args: [BK, SPLIT_K]}
+      - {name: k_iterations, op: cdiv, args: [K, k_per_step]}
