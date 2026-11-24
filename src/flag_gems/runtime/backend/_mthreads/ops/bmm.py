@@ -146,6 +146,9 @@ def is_sqmma_compatible(a, b, N, K):
     configs=runtime.get_tuned_config("bmm"),
     key=["M", "N", "K"],
     strategy=["align32", "align32", "align32"],
+    flagtune_op_id="flaggems/bmm",
+    flagtune_variant="fma",
+    policy="flagtune",
 )
 @triton.heuristics(runtime.get_heuristic_config("bmm"))
 @triton.jit
@@ -362,6 +365,9 @@ _SQMMA_MAX_BLOCK_M = 128
     flagtune_expand_op_name="bmm_sqmma",
     flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
     flagtune_pre_hook=bmm_sqmma_descriptor_pre_hook,
+    flagtune_op_id="flaggems/bmm",
+    flagtune_variant="sqmma",
+    policy="flagtune",
 )
 @triton.jit
 def bmm_sqmma_kernel(

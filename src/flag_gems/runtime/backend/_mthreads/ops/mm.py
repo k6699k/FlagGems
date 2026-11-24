@@ -110,6 +110,9 @@ def prev_multiple_of(a, b):
     flagtune_op_name="mm",
     flagtune_expand_op_name="mm",
     flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
+    flagtune_op_id="flaggems/mm",
+    flagtune_variant="fma",
+    policy="flagtune",
 )
 @triton.jit
 def mm_kernel(
@@ -207,6 +210,9 @@ def mm_kernel(
     flagtune_op_name="mm",
     flagtune_expand_op_name="gemv",
     flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
+    flagtune_op_id="flaggems/mm",
+    flagtune_variant="gemv",
+    policy="flagtune",
 )
 @triton.jit
 def gemv_kernel(
@@ -439,6 +445,9 @@ def _prune_sqmma_configs(configs, named_args, **kwargs):
     flagtune_expand_op_name="mm_sqmma",
     flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
     flagtune_pre_hook=sqmma_descriptor_pre_hook,
+    flagtune_op_id="flaggems/mm",
+    flagtune_variant="sqmma",
+    policy="flagtune",
 )
 @triton.jit
 def mm_sqmma_kernel(
@@ -948,6 +957,9 @@ def prune_mm_fp32_configs(configs, named_args, **kwargs):
         "CONTIGUOUS_K",
     ],
     prune_configs_by={"early_config_prune": prune_mm_fp32_configs},
+    flagtune_op_id="flaggems/mm",
+    flagtune_variant="fp32",
+    policy="flagtune",
 )
 @triton.heuristics({"BLOCK_M": lambda args: max(16, args["BLOCK_M"])})
 @triton.jit
@@ -2475,6 +2487,10 @@ if TLE_MM_ON:
             prune_configs_by={"early_config_prune": mm_stream_prune},
             warmup=5,
             rep=15,
+            flagtune_op_id="flaggems/mm",
+            flagtune_variant="tme_stream",
+            flagtune_pre_hook=mm_stream_descriptor_pre_hook,
+            policy="flagtune",
         )(mm_stream_tme_kernel.fn)
     )
 
@@ -2694,6 +2710,10 @@ if TLE_MM_ON:
             prune_configs_by={"early_config_prune": mm_tme_prune},
             warmup=5,
             rep=15,
+            flagtune_op_id="flaggems/mm",
+            flagtune_variant="tme",
+            flagtune_pre_hook=mm_tme_descriptor_pre_hook,
+            policy="flagtune",
         )(mm_tme_kernel)
     )
 

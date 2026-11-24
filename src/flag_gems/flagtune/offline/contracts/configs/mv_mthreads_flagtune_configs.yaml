@@ -1,0 +1,54 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+schema_version: 3
+op_id: flaggems/mv
+
+pretune:
+  shape:
+    fields:
+      M: {type: int, min: 1}
+      K: {type: int, min: 1}
+      A_layout:
+        type: str
+        default: {literal: contiguous}
+        choices: [contiguous, transposed_2d]
+    identity: [M, K, A_layout]
+  dispatch:
+    policy: first_match
+    order: [gemv]
+  benchmark:
+    tensors:
+      a: {factory: randn, shape: [M, K], dtype: runtime, layout: A_layout}
+      b: {factory: randn, shape: [K], dtype: runtime}
+    invoke: {kind: flag_gems_public, args: [a, b]}
+
+variants:
+  gemv:
+    # The kernel calls the output and reduction dimensions N and M.
+    inputs:
+      N: {min: 1}
+      M: {min: 1}
+      stride_an: {min: 0}
+      stride_am: {min: 0}
+      stride_bm: {min: 0}
+      stride_cn: {min: 0}
+    when: {op: gt, args: [M, 0]}
+    params:
+      BLOCK_N: {values: [1, 2, 4, 8, 16, 32, 64]}
+      BLOCK_M: {values: [64, 128, 256, 512, 1024]}
+      num_stages: {values: [2, 3, 4]}
+      num_warps: {values: [2, 4, 8]}
+    features:
+      - {name: N, op: ident, args: [N]}
+      - {name: M, op: ident, args: [M]}
+      - {name: stride_an, op: ident, args: [stride_an]}
+      - {name: stride_am, op: ident, args: [stride_am]}
+      - {name: stride_bm, op: ident, args: [stride_bm]}
+      - {name: stride_cn, op: ident, args: [stride_cn]}
+      - {name: BLOCK_N, op: ident, args: [BLOCK_N]}
+      - {name: BLOCK_M, op: ident, args: [BLOCK_M]}
+      - {name: num_stages, op: ident, args: [num_stages]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: grid_n, op: cdiv, args: [N, BLOCK_N]}
+      - {name: reduction_tiles, op: cdiv, args: [M, BLOCK_M]}

@@ -20,7 +20,10 @@ import torch
 import triton
 import triton.language as tl
 
+from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
+from flag_gems.utils import libentry, libtuner
+from flag_gems.utils.libentry import LibTunerRunMode
 from flag_gems.utils import triton_lang_extension as ext
 
 _GENERIC_BLOCK_M = 32
@@ -121,6 +124,31 @@ def _generic_fallback_kernel(
     )
 
 
+generic_tuned_kernel = libentry()(
+    libtuner(
+        configs=[
+            triton.Config(
+                {"BLOCK_M": bm, "BLOCK_N": bn, "BLOCK_K": bk},
+                num_warps=4,
+                num_stages=1,
+            )
+            for bm, bn, bk in ((32, 32, 32), (32, 32, 64), (32, 32, 16), (16, 16, 32))
+        ],
+        key=[
+            "M", "N", "K", "stride_ab", "stride_am", "stride_ak",
+            "stride_bb", "stride_bk", "stride_bn", "stride_bias_b",
+            "stride_bias_m", "stride_bias_n", "stride_out_b", "stride_out_m",
+            "stride_out_n", "BETA_ZERO",
+        ],
+        warmup=5,
+        rep=10,
+        policy="flagtune",
+        flagtune_op_id="flaggems/baddbmm",
+        flagtune_variant="generic",
+    )(_generic_fallback_kernel)
+)
+
+
 def _broadcast_strides(input, output_shape):
     """Return right-aligned broadcast strides without dispatching an ATen op."""
     pad = len(output_shape) - input.ndim
@@ -152,43 +180,46 @@ def generic_out(input, batch1, batch2, out, *, beta, alpha):
         block_m, block_n = 16, 16
     elif m <= 128 and n >= 512 and k >= 128:
         block_k = 16
-    grid = (
-        triton.cdiv(m, block_m),
-        triton.cdiv(n, block_n),
-        batch,
-    )
     alpha_value, beta_value = float(alpha), float(beta)
     bias_strides = _broadcast_strides(input, out.shape)
+    args = (
+        batch1,
+        batch2,
+        input,
+        out,
+        alpha_value,
+        beta_value,
+        *batch1.stride(),
+        *batch2.stride(),
+        *bias_strides,
+        *out.stride(),
+    )
+    shape = dict(M=m, N=n, K=k, BETA_ZERO=beta_value == 0.0)
+    tune = (
+        generic_tuned_kernel.fn._run_mode is not LibTunerRunMode.NORMAL
+        or runtime.resolve_cost_model_intent(supports_cost_model=True)
+        is runtime.CostModelIntent.REQUIRED
+        or runtime.flagtune_enabled("baddbmm")
+    )
     with torch_device_fn.device(batch1.device):
-        _generic_fallback_kernel[grid](
-            batch1,
-            batch2,
-            input,
-            out,
-            alpha_value,
-            beta_value,
-            batch1.stride(0),
-            batch1.stride(1),
-            batch1.stride(2),
-            batch2.stride(0),
-            batch2.stride(1),
-            batch2.stride(2),
-            bias_strides[0],
-            bias_strides[1],
-            bias_strides[2],
-            out.stride(0),
-            out.stride(1),
-            out.stride(2),
-            BETA_ZERO=beta_value == 0.0,
-            M=m,
-            N=n,
-            K=k,
-            BLOCK_M=block_m,
-            BLOCK_N=block_n,
-            BLOCK_K=block_k,
-            num_warps=num_warps,
-            num_stages=1,
-        )
+        if tune:
+            grid = lambda meta: (
+                triton.cdiv(m, meta["BLOCK_M"]),
+                triton.cdiv(n, meta["BLOCK_N"]),
+                batch,
+            )
+            generic_tuned_kernel[grid](*args, **shape)
+        else:
+            grid = (triton.cdiv(m, block_m), triton.cdiv(n, block_n), batch)
+            _generic_fallback_kernel[grid](
+                *args,
+                **shape,
+                BLOCK_M=block_m,
+                BLOCK_N=block_n,
+                BLOCK_K=block_k,
+                num_warps=num_warps,
+                num_stages=1,
+            )
     return out
 
 
