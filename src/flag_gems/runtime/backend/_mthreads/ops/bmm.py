@@ -144,8 +144,11 @@ def is_sqmma_compatible(a, b, N, K):
 @libentry()
 @libtuner(
     configs=runtime.get_tuned_config("bmm"),
-    key=["M", "N", "K"],
-    strategy=["align32", "align32", "align32"],
+    key=["batch", "M", "N", "K"],
+    strategy=["default", "align32", "align32", "align32"],
+    flagtune_op_name="bmm",
+    flagtune_expand_op_name="bmm_mthreads_fma",
+    flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
     flagtune_op_id="flaggems/bmm",
     flagtune_variant="fma",
     policy="flagtune",
@@ -159,6 +162,7 @@ def bmm_kernel(
     M,
     N,
     K,
+    batch,
     TILE_M: tl.constexpr,
     TILE_N: tl.constexpr,
     TILE_K: tl.constexpr,
@@ -270,7 +274,7 @@ def bmm_fma(A, B, C=None):
         batch,
     )
     with torch_device_fn.device(A.device):
-        bmm_kernel[grid_fn](A, B, out, M, N, K, IS_FP64=A.dtype == torch.float64)
+        bmm_kernel[grid_fn](A, B, out, M, N, K, batch, IS_FP64=A.dtype == torch.float64)
     return out
 
 
