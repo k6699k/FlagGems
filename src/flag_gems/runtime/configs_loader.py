@@ -225,7 +225,14 @@ class TunedConfigLoader(object):
 
         fields = {
             "mm_mthreads_splitk": ("BLOCK_M", "BLOCK_N", "BLOCK_K"),
-            "mm_mthreads_ws": ("block_m", "block_n", "block_k", "panel_width"),
+            "mm_mthreads_ws": (
+                "block_m",
+                "block_n",
+                "block_k",
+                "panel_width",
+                "pipeline_stages",
+                "UNROLL_K",
+            ),
             "addmm_gemm": (
                 "BM",
                 "BN",

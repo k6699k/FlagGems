@@ -130,22 +130,62 @@ mm_mthreads_splitk:
       META: {BLOCK_M: block_m, BLOCK_N: block_n, BLOCK_K: block_k}
       num_stages: stages
       num_warps: warps
-    block_m: [16, 32, 64]
-    block_n: [16, 32, 64]
-    block_k: [32, 64, 128]
-    stages: [1]
-    warps: [4]
+    block_m: [16, 32, 64, 128]
+    block_n: [16, 32, 64, 128]
+    block_k: [16, 32, 64, 128]
+    stages: [1, 2]
+    warps: [4, 8]
 
 mm_mthreads_ws:
   - config:
-    param_map:
-      META: {block_m: block_m, block_n: block_n, block_k: block_k, panel_width: panel_width}
+    param_map: &ws_params
+      META:
+        block_m: block_m
+        block_n: block_n
+        block_k: block_k
+        panel_width: panel_width
+        pipeline_stages: pipeline_stages
+        UNROLL_K: unroll_k
       num_stages: stages
       num_warps: warps
     # The async SQMMA accumulator layout requires a 256-row tile.
     block_m: [256]
     block_n: [128, 256]
     block_k: [32, 64]
-    panel_width: [1, 2, 3, 4, 6, 8]
+    panel_width: &ws_panel_widths [1, 2, 3, 4, 6, 8, 12, 16]
+    pipeline_stages: [2, 3]
+    unroll_k: [true, false]
+    stages: [3]
+    warps: [16]
+  # A fourth TME slot fits in 192 KiB with the 32-wide K tile.
+  - config:
+    param_map: *ws_params
+    block_m: [256]
+    block_n: [128, 256]
+    block_k: [32]
+    panel_width: *ws_panel_widths
+    pipeline_stages: [4]
+    unroll_k: [true, false]
+    stages: [3]
+    warps: [16]
+  # Narrower N tiles leave room for either deeper buffering or a wider K tile.
+  - config:
+    param_map: *ws_params
+    block_m: [256]
+    block_n: [128]
+    block_k: [64]
+    panel_width: *ws_panel_widths
+    pipeline_stages: [4]
+    unroll_k: [true, false]
+    stages: [3]
+    warps: [16]
+  - config:
+    param_map: *ws_params
+    block_m: [256]
+    block_n: [128]
+    block_k: [128]
+    panel_width: *ws_panel_widths
+    pipeline_stages: [2]
+    unroll_k: [true, false]
     stages: [3]
     warps: [16]

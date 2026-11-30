@@ -884,6 +884,8 @@ if TLE_WS_ON:
                         "block_n": _WS_BLOCK_N,
                         "block_k": _WS_BLOCK_K,
                         "panel_width": _WS_PANEL_WIDTH,
+                        "pipeline_stages": _WS_STAGES,
+                        "UNROLL_K": True,
                     },
                     num_stages=_WS_STAGES,
                     num_warps=_WS_NUM_WARPS,
@@ -941,7 +943,7 @@ def mm_sqmma_ws(A, B, M, N, K, C=None):
         triton.cdiv(M, meta["block_m"]),
         1,
     )
-    mm_ws_tuned_kernel[grid](desc_a, desc_b, C, M, N, K, pipeline_stages=_WS_STAGES)
+    mm_ws_tuned_kernel[grid](desc_a, desc_b, C, M, N, K)
     return C
 
 
