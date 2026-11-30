@@ -260,7 +260,6 @@ class TunedConfigLoader(object):
                 "pipeline",
                 "scenario",
             ),
-            "router_gemm_mthreads": ("BM", "BN", "BK", "GROUP_M", "SIMT", "SPLIT_K"),
         }.get(op_name)
         if fields is not None:
             return [
@@ -1033,7 +1032,6 @@ class TunedConfigLoader(object):
             "baddbmm_gemm": self._build_single_expand_spec("baddbmm_gemm"),
             "baddbmm_vector": self._build_single_expand_spec("baddbmm_vector"),
             "router_gemm": self._build_single_expand_spec("router_gemm"),
-            "router_gemm_mthreads": self._build_single_expand_spec("router_gemm"),
             **{
                 name: {
                     "yaml_op_name": name,
