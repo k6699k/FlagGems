@@ -224,6 +224,8 @@ class TunedConfigLoader(object):
             ]
 
         fields = {
+            "mm_mthreads_splitk": ("BLOCK_M", "BLOCK_N", "BLOCK_K"),
+            "mm_mthreads_ws": ("block_m", "block_n", "block_k", "panel_width"),
             "addmm_gemm": (
                 "BM",
                 "BN",
@@ -1029,6 +1031,24 @@ class TunedConfigLoader(object):
             os.path.dirname(__file__), "backend", "_mthreads", "tune_configs.yaml"
         )
         return {
+            "mm_mthreads_splitk": {
+                "yaml_op_name": "mm_mthreads_splitk",
+                "key": [
+                    "M",
+                    "N",
+                    "K",
+                    "stride_am",
+                    "stride_ak",
+                    "stride_bk",
+                    "stride_bn",
+                ],
+                "default_strategy": ["default"] * 7,
+            },
+            "mm_mthreads_ws": {
+                "yaml_op_name": "mm_mthreads_ws",
+                "key": ["M", "N", "K"],
+                "default_strategy": ["default"] * 3,
+            },
             "addmm_gemm": self._build_single_expand_spec("addmm_gemm"),
             "addmm_vector": self._build_single_expand_spec("addmm_vector"),
             "baddbmm_gemm": self._build_single_expand_spec("baddbmm_gemm"),

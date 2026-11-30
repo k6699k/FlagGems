@@ -517,6 +517,20 @@ def mm_sqmma(A, B, M, N, K, C=None):
 
 
 @libentry()
+@libtuner(
+    configs=[
+        triton.Config(
+            {"BLOCK_M": 32, "BLOCK_N": 32, "BLOCK_K": 128}, num_warps=4, num_stages=1
+        )
+    ],
+    key=["M", "N", "K", "stride_am", "stride_ak", "stride_bk", "stride_bn"],
+    flagtune_op_name="mm",
+    flagtune_expand_op_name="mm_mthreads_splitk",
+    flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
+    flagtune_op_id="flaggems/mm",
+    flagtune_variant="splitk",
+    policy="flagtune",
+)
 @triton.jit
 def mm_splitk_kernel(
     A,
@@ -584,7 +598,12 @@ def mm_small(a, b, c=None):
     split_k = 32
     partial = torch.empty((split_k, M, N), device=a.device, dtype=torch.float32)
     with torch_device_fn.device(a.device):
-        mm_splitk_kernel[(triton.cdiv(M, 32), triton.cdiv(N, 32), split_k)](
+        grid = lambda meta: (
+            triton.cdiv(M, meta["BLOCK_M"]),
+            triton.cdiv(N, meta["BLOCK_N"]),
+            split_k,
+        )
+        mm_splitk_kernel[grid](
             a,
             b,
             partial,
@@ -595,12 +614,7 @@ def mm_small(a, b, c=None):
             a.stride(1),
             b.stride(0),
             b.stride(1),
-            BLOCK_M=32,
-            BLOCK_N=32,
-            BLOCK_K=128,
             SPLIT_K=split_k,
-            num_warps=4,
-            num_stages=1,
         )
         mm_splitk_reduce_kernel[(triton.cdiv(M * N, 256),)](
             partial, c, M * N, split_k, BLOCK=256, num_warps=4
@@ -854,6 +868,48 @@ def mm_sqmma_ws_kernel(
     )
 
 
+def _ws_descriptor_pre_hook(args):
+    bm, bn, bk = args["block_m"], args["block_n"], args["block_k"]
+    args["a_desc"].block_shape = [bm, bk]
+    args["b_desc"].block_shape = [bk, bn]
+
+
+if TLE_WS_ON:
+    mm_ws_tuned_kernel = libentry()(
+        libtuner(
+            configs=[
+                triton.Config(
+                    {
+                        "block_m": _WS_BLOCK_M,
+                        "block_n": _WS_BLOCK_N,
+                        "block_k": _WS_BLOCK_K,
+                        "panel_width": _WS_PANEL_WIDTH,
+                    },
+                    num_stages=_WS_STAGES,
+                    num_warps=_WS_NUM_WARPS,
+                    pre_hook=_ws_descriptor_pre_hook,
+                )
+            ],
+            key=["M", "N", "K"],
+            flagtune_op_name="mm",
+            flagtune_expand_op_name="mm_mthreads_ws",
+            flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
+            flagtune_pre_hook=_ws_descriptor_pre_hook,
+            flagtune_op_id="flaggems/mm",
+            flagtune_variant="sqmma_ws",
+            policy="flagtune",
+        )(
+            triton.heuristics(
+                {
+                    "full_panel": lambda args: triton.cdiv(args["N"], args["block_n"])
+                    % args["panel_width"]
+                    == 0
+                }
+            )(mm_sqmma_ws_kernel)
+        )
+    )
+
+
 def is_tle_ws_compatible(a, b, M, N, K):
     """Warp-specialized SQMMA needs the TLE frontend and half-tile shapes."""
     return (
@@ -880,23 +936,12 @@ def mm_sqmma_ws(A, B, M, N, K, C=None):
         )
     desc_a = TensorDescriptor.from_tensor(A, [_WS_BLOCK_M, _WS_BLOCK_K])
     desc_b = TensorDescriptor.from_tensor(B, [_WS_BLOCK_K, _WS_BLOCK_N])
-    grid = (triton.cdiv(N, _WS_BLOCK_N), triton.cdiv(M, _WS_BLOCK_M), 1)
-    mm_sqmma_ws_kernel[grid](
-        desc_a,
-        desc_b,
-        C,
-        M,
-        N,
-        K,
-        _WS_BLOCK_M,
-        _WS_BLOCK_N,
-        _WS_BLOCK_K,
-        _WS_PANEL_WIDTH,
-        _WS_STAGES,
-        grid[0] % _WS_PANEL_WIDTH == 0,
-        num_warps=_WS_NUM_WARPS,
-        num_stages=_WS_STAGES,
+    grid = lambda meta: (
+        triton.cdiv(N, meta["block_n"]),
+        triton.cdiv(M, meta["block_m"]),
+        1,
     )
+    mm_ws_tuned_kernel[grid](desc_a, desc_b, C, M, N, K, pipeline_stages=_WS_STAGES)
     return C
 
 
