@@ -385,6 +385,8 @@ class LibTuner(triton.runtime.Autotuner):
         flagtune_variant=None,
         flagtune_yaml_path=None,
         flagtune_dtype_resolver=None,
+        *,
+        flagtune_share_ascend_model: bool = False,
     ):
         """Initialize library autotuning and optional FlagTune integration.
 
@@ -407,6 +409,8 @@ class LibTuner(triton.runtime.Autotuner):
                 the proposer when they do not already provide one.
             flagtune_dtype_resolver: Optional trusted Python callable returning
                 tensor dtypes in model identity order. YAML cannot set it.
+            flagtune_share_ascend_model: Let the 910B4 tuner try a 910C model
+                when its native model is unavailable. Defaults to false.
 
         Notes:
             ``USE_FLAGTUNE=0`` selects Default. ``USE_FLAGTUNE=1`` selects
@@ -541,6 +545,7 @@ class LibTuner(triton.runtime.Autotuner):
         ):
             raise TypeError("flagtune_dtype_resolver must be a trusted callable")
         self._flagtune_dtype_resolver = flagtune_dtype_resolver
+        self._flagtune_share_ascend_model = flagtune_share_ascend_model
         self._run_mode = LibTunerRunMode.NORMAL
         self.config_table_name: str = self._make_config_table_name()
         self.benchmark_table_name: str = (
@@ -561,6 +566,10 @@ class LibTuner(triton.runtime.Autotuner):
             if mode is runtime.TuningMode.COST_MODEL:
                 intent = runtime.resolve_cost_model_intent(supports_cost_model=True)
                 base = f"{base}_{intent.value}_fallback_v2"
+                if device.vendor_name == "ascend":
+                    # Legacy Ascend cache entries could come from a family-wide model.
+                    share = getattr(self, "_flagtune_share_ascend_model", False)
+                    base += "_ascend_shared_model" if share else "_ascend_native_model"
         if self._benchmark_protocol[0] == "triton_do_bench":
             return base
         protocol_hash = hashlib.sha256(
@@ -1379,6 +1388,8 @@ def libtuner(
     flagtune_pre_hook=None,
     flagtune_dtype_resolver=None,
     disable_aabs=False,
+    *,
+    flagtune_share_ascend_model: bool = False,
 ):
     """Decorator for triton library autotuner.
 
@@ -1407,6 +1418,8 @@ def libtuner(
         flagtune_pre_hook: Hook copied to proposer-created Config objects.
         flagtune_dtype_resolver: Optional trusted code-side callable returning
             tensor dtypes in identity order.
+        flagtune_share_ascend_model: Opt in to a 910C model fallback on 910B4
+            for this tuner.
 
     Returns:
         A decorator that constructs the selected ``LibTuner`` policy class.
@@ -1431,6 +1444,9 @@ def libtuner(
 
     def decorator(fn):
         """Construct the selected policy class around a Triton JIT kernel."""
+        model_sharing = (
+            {"flagtune_share_ascend_model": True} if flagtune_share_ascend_model else {}
+        )
         tuner = policy(
             fn,
             fn.arg_names,
@@ -1454,6 +1470,7 @@ def libtuner(
             flagtune_op_id=flagtune_op_id,
             flagtune_variant=flagtune_variant,
             flagtune_dtype_resolver=flagtune_dtype_resolver,
+            **model_sharing,
         )
         tuner.disable_aabs = disable_aabs
         return tuner

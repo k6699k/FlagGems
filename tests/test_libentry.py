@@ -2127,6 +2127,7 @@ def test_adapted_config_cache_namespace_separates_tuning_modes(monkeypatch):
     """Separate modes, AUTO/REQUIRED intent, and legacy Cost Model cache rows."""
     monkeypatch.delenv("USE_FLAGTUNE", raising=False)
     monkeypatch.delenv("USE_FLAGTUNE_COST_MODEL", raising=False)
+    monkeypatch.setattr(libentry_mod, "device", SimpleNamespace(vendor_name="nvidia"))
 
     class FakeTuner:
         __name__ = "mm"
