@@ -868,6 +868,17 @@ def mm_sqmma_ws_kernel(
     )
 
 
+def _ws_full_panel(args):
+    return triton.cdiv(args["N"], args["block_n"]) % args["panel_width"] == 0
+
+
+def _ws_bias_tile_fits(tile, operand_bytes, bias_bytes, *, vector_bias_bytes=0):
+    """Check the pipeline rings and bias staging against shared memory."""
+    bm, bn, bk = tile["block_m"], tile["block_n"], tile["block_k"]
+    ring_bytes = (bm + bn) * bk * tile["pipeline_stages"] * operand_bytes
+    return ring_bytes + bn * (bm * bias_bytes + vector_bias_bytes) <= 192 * 1024
+
+
 def _ws_descriptor_pre_hook(args):
     bm, bn, bk = args["block_m"], args["block_n"], args["block_k"]
     args["a_desc"].block_shape = [bm, bk]
@@ -900,15 +911,7 @@ if TLE_WS_ON:
             flagtune_op_id="flaggems/mm",
             flagtune_variant="sqmma_ws",
             policy="flagtune",
-        )(
-            triton.heuristics(
-                {
-                    "full_panel": lambda args: triton.cdiv(args["N"], args["block_n"])
-                    % args["panel_width"]
-                    == 0
-                }
-            )(mm_sqmma_ws_kernel)
-        )
+        )(triton.heuristics({"full_panel": _ws_full_panel})(mm_sqmma_ws_kernel))
     )
 
 

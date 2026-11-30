@@ -170,6 +170,7 @@ class TunedConfigLoader(object):
             )
         else:
             fields = {
+                "addmm_mthreads_small_m_ws": ("BLOCK_K", "NUM_SLOTS"),
                 "mm_syrk": ("BT", "BK", "pipeline", "scenario"),
                 "mm_pack": ("BR", "BC"),
                 "mm_reduce": ("BLOCK",),
@@ -223,6 +224,7 @@ class TunedConfigLoader(object):
                 for w in ranges["w"]
             ]
 
+        ws_fields = ("block_m", "block_n", "block_k", "panel_width", "pipeline_stages")
         fields = {
             "mm_mthreads_tme": (
                 "ALGORITHM",
@@ -246,16 +248,11 @@ class TunedConfigLoader(object):
                 "OUTER_CACHE",
             ),
             "mthreads_small_m_gemv": ("BLOCK_N", "BLOCK_K"),
+            "baddbmm_mthreads_ws": ws_fields,
             "baddbmm_mthreads_strided_b": ("BLOCK_M", "BLOCK_N", "BLOCK_K"),
             "mm_mthreads_splitk": ("BLOCK_M", "BLOCK_N", "BLOCK_K"),
-            "mm_mthreads_ws": (
-                "block_m",
-                "block_n",
-                "block_k",
-                "panel_width",
-                "pipeline_stages",
-                "UNROLL_K",
-            ),
+            "addmm_mthreads_ws": ws_fields,
+            "mm_mthreads_ws": (*ws_fields, "UNROLL_K"),
             "addmm_gemm": (
                 "BM",
                 "BN",
@@ -1066,6 +1063,20 @@ class TunedConfigLoader(object):
             os.path.dirname(__file__), "backend", "_mthreads", "tune_configs.yaml"
         )
         return {
+            "addmm_mthreads_ws": {
+                "yaml_op_name": "addmm_mthreads_ws",
+                "key": [
+                    "M",
+                    "N",
+                    "K",
+                    "stride_im",
+                    "stride_in",
+                    "BIAS_IS_VECTOR",
+                    "BIAS_IS_SCALAR",
+                    "BETA_ZERO",
+                ],
+                "default_strategy": ["default"] * 8,
+            },
             "addmm_mthreads_sqmma": {
                 "yaml_op_name": "addmm_sqmma",
                 "key": ["M", "N", "K", "stride_im", "stride_in", "BETA_ZERO"],
@@ -1075,6 +1086,19 @@ class TunedConfigLoader(object):
                 "yaml_op_name": "bmm_sqmma",
                 "key": ["batch", "M", "N", "K"],
                 "default_strategy": ["default", "align32", "align32", "align32"],
+            },
+            "addmm_mthreads_small_m_ws": {
+                "yaml_op_name": "addmm_mthreads_small_m_ws",
+                "key": [
+                    "M",
+                    "N",
+                    "K",
+                    "TRANS_B",
+                    "BIAS_IS_VECTOR",
+                    "BIAS_IS_SCALAR",
+                    "BETA_ZERO",
+                ],
+                "default_strategy": ["default"] * 7,
             },
             "addmm_mthreads_fma": {
                 "yaml_op_name": "addmm_mthreads_fma",
@@ -1124,6 +1148,20 @@ class TunedConfigLoader(object):
                     "BETA_ZERO",
                 ],
                 "default_strategy": ["default"] * 11,
+            },
+            "baddbmm_mthreads_ws": {
+                "yaml_op_name": "baddbmm_mthreads_ws",
+                "key": [
+                    "batch",
+                    "M",
+                    "N",
+                    "K",
+                    "stride_ib",
+                    "stride_im",
+                    "stride_in",
+                    "BETA_ZERO",
+                ],
+                "default_strategy": ["default"] * 8,
             },
             "baddbmm_mthreads_strided_b": {
                 "yaml_op_name": "baddbmm_mthreads_strided_b",

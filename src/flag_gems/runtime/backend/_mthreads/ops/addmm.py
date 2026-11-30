@@ -38,6 +38,9 @@ from .mm import (  # noqa: E402
     _WS_PANEL_WIDTH,
     _WS_STAGES,
     TLE_WS_ON,
+    _ws_bias_tile_fits,
+    _ws_descriptor_pre_hook,
+    _ws_full_panel,
     _ws_mm_producer,
     _ws_rasterization_2d_column,
 )
@@ -447,6 +450,45 @@ def _addmm_bm64_bn64_bk64_s2_small_m_ws_kernel(
     )
 
 
+def _addmm_small_m_descriptor_hook(args):
+    block_k = args["BLOCK_K"]
+    args["a_desc"].block_shape = [64, block_k]
+    args["b_desc"].block_shape = [64, block_k] if args["TRANS_B"] else [block_k, 64]
+
+
+if _ADDMM_TLE_ON:
+    _addmm_small_m_tuned_kernel = libentry()(
+        libtuner(
+            configs=[
+                triton.Config(
+                    {"BLOCK_K": 64, "NUM_SLOTS": 2},
+                    num_warps=8,
+                    num_stages=2,
+                    pre_hook=_addmm_small_m_descriptor_hook,
+                )
+            ],
+            key=[
+                "M",
+                "N",
+                "K",
+                "TRANS_B",
+                "BIAS_IS_VECTOR",
+                "BIAS_IS_SCALAR",
+                "BETA_ZERO",
+            ],
+            flagtune_op_name="addmm",
+            flagtune_expand_op_name="addmm_mthreads_small_m_ws",
+            flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
+            flagtune_pre_hook=_addmm_small_m_descriptor_hook,
+            flagtune_op_id="flaggems/addmm",
+            flagtune_variant="small_m_ws",
+            policy="flagtune",
+            use_cuda_graph=True,
+            rep=5,
+        )(_addmm_bm64_bn64_bk64_s2_small_m_ws_kernel.fn)
+    )
+
+
 def _launch_addmm_bm64_bn64_bk64_s2_small_m_ws(
     bias,
     mat1,
@@ -463,16 +505,21 @@ def _launch_addmm_bm64_bn64_bk64_s2_small_m_ws(
         bias, out
     )
     trans_b = mat2.stride(0) == 1 and mat2.stride(1) == k
-    block_k = 64
-    a_desc = TensorDescriptor.from_tensor(mat1, [64, block_k])
+    # Keep graph tuning on narrow outputs with at most four column tiles.
+    # Repeated MUSA graph replay of the wide catalog path can fault even with
+    # its original single configuration, while the ordinary launch is valid.
+    kernel = _addmm_small_m_tuned_kernel
+    launch_config = {}
+    if n > 256:
+        kernel = _addmm_bm64_bn64_bk64_s2_small_m_ws_kernel
+        launch_config = dict(BLOCK_K=64, NUM_SLOTS=2, num_warps=8, num_stages=2)
+    a_desc = TensorDescriptor.from_tensor(mat1, [64, 64])
     if trans_b:
-        b_desc = TensorDescriptor(mat2, [n, k], [k, 1], [64, block_k])
+        b_desc = TensorDescriptor(mat2, [n, k], [k, 1], [64, 64])
     else:
-        b_desc = TensorDescriptor.from_tensor(mat2, [block_k, 64])
+        b_desc = TensorDescriptor.from_tensor(mat2, [64, 64])
     with torch_device_fn.device(mat1.device):
-        _addmm_bm64_bn64_bk64_s2_small_m_ws_kernel[
-            (triton.cdiv(n, 64), triton.cdiv(m, 64))
-        ](
+        kernel[(triton.cdiv(n, 64), triton.cdiv(m, 64))](
             a_desc,
             b_desc,
             bias,
@@ -486,16 +533,13 @@ def _launch_addmm_bm64_bn64_bk64_s2_small_m_ws(
             M=m,
             N=n,
             K=k,
-            BLOCK_K=block_k,
-            NUM_SLOTS=2,
             TRANS_B=trans_b,
             BIAS_IS_VECTOR=bias_is_vector,
             BIAS_IS_SCALAR=bias_is_scalar,
             BETA_ZERO=float(beta) == 0.0,
-            num_warps=8,
-            num_stages=2,
             enable_backend_opt=True,
             disable_max_ilp_scheduler=True,
+            **launch_config,
         )
     return out
 
@@ -1254,6 +1298,72 @@ def addmm_sqmma_ws_kernel(
     )
 
 
+def _addmm_ws_candidates(configs, named_args, **kwargs):
+    args = {**named_args, **kwargs}
+    broadcast = args["BIAS_IS_VECTOR"] or args["BIAS_IS_SCALAR"]
+    if configs and not configs[0].kwargs:
+        bm, bn, bk, stages = (
+            (_WS_BLOCK_M, _WS_BLOCK_N, _WS_BLOCK_K, _WS_STAGES)
+            if broadcast
+            else (_WS_BIAS_BLOCK_M, _WS_BIAS_BLOCK_N, _WS_BIAS_BLOCK_K, _WS_BIAS_STAGES)
+        )
+        return [
+            triton.Config(
+                dict(
+                    block_m=bm,
+                    block_n=bn,
+                    block_k=bk,
+                    panel_width=_WS_PANEL_WIDTH,
+                    pipeline_stages=stages,
+                ),
+                num_warps=_WS_NUM_WARPS,
+                num_stages=stages,
+                pre_hook=_ws_descriptor_pre_hook,
+            )
+        ]
+
+    # A 2-D bias stages an additional output tile alongside the two TME rings.
+    itemsize = args["c_ptr"].element_size()
+    bias_bytes = itemsize if not broadcast and not args["BETA_ZERO"] else 0
+    return [
+        config
+        for config in configs
+        if _ws_bias_tile_fits(config.kwargs, itemsize, bias_bytes)
+    ]
+
+
+if TLE_WS_ON:
+    addmm_ws_tuned_kernel = libentry()(
+        libtuner(
+            configs=[
+                triton.Config({}, num_warps=_WS_NUM_WARPS, num_stages=stages)
+                for stages in (_WS_STAGES, _WS_BIAS_STAGES)
+            ],
+            key=[
+                "M",
+                "N",
+                "K",
+                "stride_im",
+                "stride_in",
+                "BIAS_IS_VECTOR",
+                "BIAS_IS_SCALAR",
+                "BETA_ZERO",
+            ],
+            flagtune_op_name="addmm",
+            flagtune_expand_op_name="addmm_mthreads_ws",
+            flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
+            flagtune_pre_hook=_ws_descriptor_pre_hook,
+            flagtune_op_id="flaggems/addmm",
+            flagtune_variant="sqmma_ws",
+            policy="flagtune",
+            prune_configs_by={"early_config_prune": _addmm_ws_candidates},
+            disable_aabs=True,
+            use_cuda_graph=True,
+            rep=5,
+        )(triton.heuristics({"full_panel": _ws_full_panel})(addmm_sqmma_ws_kernel))
+    )
+
+
 def is_addmm_ws_compatible(mat1, mat2, out_dtype, M, N, K):
     """Warp-specialized SQMMA for addmm needs the TLE frontend, half-tile
     shapes and a row-major fp16/bf16 output that matches the operand dtype."""
@@ -1276,37 +1386,22 @@ def addmm_sqmma_ws(mat1, mat2, bias, alpha, beta, M, N, K, out=None):
     if not mat2.is_contiguous():
         mat2 = mat2.contiguous()
     assert mat1.dtype == mat2.dtype, "Mat A and Mat B should have the same dtype"
-    if out is None:
+    # Tuning replays the kernel. Preserve aliased operands until the final launch.
+    destination = out
+    if out is None or not _out_is_disjoint(out, mat1, mat2, bias):
         out = torch.empty((M, N), dtype=mat1.dtype, device=device)
     bias, stride_im, stride_in, bias_is_vector, bias_is_scalar = _prepare_bias(
         bias, out
     )
-    # A full 2-D bias tile forces an epilogue layout conversion that needs one
-    # block_m x block_n staging buffer on top of the TME ring.  mm's 3-stage
-    # 256x256x64 ring already fills the 192 KiB part, so a broadcast bias keeps
-    # that tile while a full bias switches to a narrower, deeper-K ring that
-    # leaves room for the epilogue.
-    if bias_is_vector or bias_is_scalar:
-        block_m, block_n, block_k, stages = (
-            _WS_BLOCK_M,
-            _WS_BLOCK_N,
-            _WS_BLOCK_K,
-            _WS_STAGES,
-        )
-    else:
-        block_m, block_n, block_k, stages = (
-            _WS_BIAS_BLOCK_M,
-            _WS_BIAS_BLOCK_N,
-            _WS_BIAS_BLOCK_K,
-            _WS_BIAS_STAGES,
-        )
-    # The SQMMA consumer stores straight into a row-major buffer of the operand
-    # dtype, so `out` must already match the operands; callers gate on that.
-    desc_a = TensorDescriptor.from_tensor(mat1, [block_m, block_k])
-    desc_b = TensorDescriptor.from_tensor(mat2, [block_k, block_n])
-    grid = (triton.cdiv(N, block_n), triton.cdiv(M, block_m), 1)
+    desc_a = TensorDescriptor.from_tensor(mat1, [1, 1])
+    desc_b = TensorDescriptor.from_tensor(mat2, [1, 1])
+    grid = lambda meta: (
+        triton.cdiv(N, meta["block_n"]),
+        triton.cdiv(M, meta["block_m"]),
+        1,
+    )
     with torch_device_fn.device(mat1.device):
-        addmm_sqmma_ws_kernel[grid](
+        addmm_ws_tuned_kernel[grid](
             desc_a,
             desc_b,
             out,
@@ -1318,18 +1413,13 @@ def addmm_sqmma_ws(mat1, mat2, bias, alpha, beta, M, N, K, out=None):
             beta,
             stride_im,
             stride_in,
-            block_m,
-            block_n,
-            block_k,
-            _WS_PANEL_WIDTH,
-            stages,
-            grid[0] % _WS_PANEL_WIDTH == 0,
-            bias_is_vector,
-            bias_is_scalar,
-            float(beta) == 0.0,
-            num_warps=_WS_NUM_WARPS,
-            num_stages=stages,
+            BIAS_IS_VECTOR=bias_is_vector,
+            BIAS_IS_SCALAR=bias_is_scalar,
+            BETA_ZERO=float(beta) == 0.0,
         )
+    if destination is not None and out is not destination:
+        destination.copy_(out)
+        return destination
     return out
 
 

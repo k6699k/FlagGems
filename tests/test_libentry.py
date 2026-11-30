@@ -1948,6 +1948,31 @@ def test_benchmark_success_count_tracks_finite_uncached_benchmarks(monkeypatch):
     assert tuner.benchmark_cache_hit_count == 1
 
 
+def test_cached_expanded_tile_restores_descriptor_hook():
+    descriptor = SimpleNamespace(block_shape=None)
+
+    def configure_descriptor(args):
+        args["desc"].block_shape = [args["BLOCK"]]
+
+    def launch(desc, **kwargs):
+        assert desc.block_shape == [kwargs["BLOCK"]]
+        return kwargs["BLOCK"]
+
+    cached = triton.Config({"BLOCK": 64})
+    tuner = SimpleNamespace(
+        arg_names=["desc"],
+        configs=[triton.Config({"BLOCK": 32}, pre_hook=configure_descriptor)],
+        _flagtune_mode=flagtune_runtime_mod.TuningMode.COST_MODEL,
+        _flagtune_pre_hook=configure_descriptor,
+        cache={(): cached},
+        get_key=lambda args: (),
+        get_benchmark_key=lambda args: (),
+        fn=SimpleNamespace(run=launch),
+    )
+    assert LibTuner.run(tuner, descriptor) == 64
+    assert tuner.best_config.pre_hook is configure_descriptor
+
+
 def test_benchmark_key_preserves_raw_shape_and_scopes_timing_protocol(monkeypatch):
     """Keep ConfigCache bucketing while separating exact benchmark labels."""
 
