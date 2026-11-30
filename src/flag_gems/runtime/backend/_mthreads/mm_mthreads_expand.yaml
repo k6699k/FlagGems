@@ -189,3 +189,43 @@ mm_mthreads_ws:
     unroll_k: [true, false]
     stages: [3]
     warps: [16]
+
+mm_mthreads_stream:
+  - &stream_base
+    config:
+    param_map:
+      META:
+        BLOCK_M: block_m
+        BLOCK_N: block_n
+        BLOCK_K: block_k
+        STAGES: stages
+        LEADER_ONLY: leader_only
+        INNER_CACHE: inner_cache
+        OUTER_CACHE: outer_cache
+      num_stages: compiler_stages
+      num_warps: warps
+    block_m: [32]
+    block_n: [64]
+    block_k: [128]
+    stages: [3]
+    leader_only: [true, false]
+    # Cache hints use the kernel's none=0, once=1, normal=2 encoding.
+    inner_cache: [0, 1, 2]
+    outer_cache: [0, 2]
+    compiler_stages: [1]
+    warps: [4]
+  - <<: *stream_base
+    block_m: [16]
+    stages: [2]
+  - <<: *stream_base
+    stages: [2]
+    leader_only: [false]
+  - <<: *stream_base
+    stages: [4]
+    leader_only: [true]
+  - <<: *stream_base
+    block_n: [128]
+    stages: [2]
+  - <<: *stream_base
+    block_n: [128]
+    leader_only: [true]

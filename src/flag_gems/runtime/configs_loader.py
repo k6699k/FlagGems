@@ -190,7 +190,7 @@ class TunedConfigLoader(object):
                 for warps in ranges["w"]
             ]
 
-        if op_name == "bmm":
+        if op_name in ("bmm", "bmm_mthreads_fma"):
             return [
                 triton.Config(
                     {
@@ -224,6 +224,16 @@ class TunedConfigLoader(object):
             ]
 
         fields = {
+            "mm_mthreads_stream": (
+                "BLOCK_M",
+                "BLOCK_N",
+                "BLOCK_K",
+                "STAGES",
+                "LEADER_ONLY",
+                "INNER_CACHE",
+                "OUTER_CACHE",
+            ),
+            "baddbmm_mthreads_strided_b": ("BLOCK_M", "BLOCK_N", "BLOCK_K"),
             "mm_mthreads_splitk": ("BLOCK_M", "BLOCK_N", "BLOCK_K"),
             "mm_mthreads_ws": (
                 "block_m",
@@ -283,7 +293,7 @@ class TunedConfigLoader(object):
                 for warps in ranges["w"]
             ]
 
-        if op_name == "addmm":
+        if op_name in ("addmm", "addmm_mthreads_fma"):
             return [
                 triton.Config(
                     {
@@ -1038,6 +1048,38 @@ class TunedConfigLoader(object):
             os.path.dirname(__file__), "backend", "_mthreads", "tune_configs.yaml"
         )
         return {
+            "addmm_mthreads_fma": {
+                "yaml_op_name": "addmm_mthreads_fma",
+                "key": [
+                    "M",
+                    "N",
+                    "K",
+                    "stride_am",
+                    "stride_ak",
+                    "stride_bk",
+                    "stride_bn",
+                    "stride_im",
+                    "stride_in",
+                    "stride_cm",
+                    "stride_cn",
+                ],
+                "default_strategy": ["default"] * 11,
+            },
+            "baddbmm_mthreads_strided_b": {
+                "yaml_op_name": "baddbmm_mthreads_strided_b",
+                "key": ["BATCH", "M", "N", "K", "stride_bk", "stride_bn"],
+                "default_strategy": ["default"] * 6,
+            },
+            "bmm_mthreads_fma": {
+                "yaml_op_name": "bmm_mthreads_fma",
+                "key": ["batch", "M", "N", "K"],
+                "default_strategy": ["default"] * 4,
+            },
+            "mm_mthreads_stream": {
+                "yaml_op_name": "mm_mthreads_stream",
+                "key": ["M", "N", "K", "TRANS_B", "DTYPE", "SPLIT_K"],
+                "default_strategy": ["default"] * 6,
+            },
             "mm_mthreads_splitk": {
                 "yaml_op_name": "mm_mthreads_splitk",
                 "key": [

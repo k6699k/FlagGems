@@ -48,3 +48,15 @@ bmm_sqmma:
      M: default
      N: default
      K: default
+
+bmm_mthreads_fma:
+  - config:
+    param_map:
+      META: {TILE_M: block_m, TILE_N: block_n, TILE_K: block_k}
+      num_stages: stages
+      num_warps: warps
+    block_m: [16, 32, 64]
+    block_n: [16, 32, 64]
+    block_k: [16, 32, 64]
+    stages: [1, 2]
+    warps: [4, 8]
