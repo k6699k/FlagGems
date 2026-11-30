@@ -541,9 +541,6 @@ def _small_m_tle_eligible(bias, mat1, mat2, out):
     key=["M", "N", "K"],
     warmup=5,
     rep=5,
-    flagtune_op_id="flaggems/addmm",
-    flagtune_variant="fma",
-    policy="flagtune",
 )
 @triton.jit(do_not_specialize=["alpha", "beta"])
 def addmm_kernel(

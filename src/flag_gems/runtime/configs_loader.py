@@ -190,7 +190,7 @@ class TunedConfigLoader(object):
                 for warps in ranges["w"]
             ]
 
-        if op_name in ("bmm", "bmm_mthreads_fma"):
+        if op_name == "bmm":
             return [
                 triton.Config(
                     {
@@ -1108,10 +1108,6 @@ class TunedConfigLoader(object):
             "bmm": self._build_single_expand_spec(
                 "bmm", expand_yaml_path=self._get_expand_config_path("bmm")
             ),
-            "bmm_mthreads_fma": {
-                "key": ["batch", "M", "N", "K"],
-                "default_strategy": ["default"] * 4,
-            },
             "bmm_ppu": {
                 "yaml_op_name": "bmm_ppu",
                 "key": [

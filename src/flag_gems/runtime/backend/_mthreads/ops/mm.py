@@ -957,9 +957,6 @@ def prune_mm_fp32_configs(configs, named_args, **kwargs):
         "CONTIGUOUS_K",
     ],
     prune_configs_by={"early_config_prune": prune_mm_fp32_configs},
-    flagtune_op_id="flaggems/mm",
-    flagtune_variant="fp32",
-    policy="flagtune",
 )
 @triton.heuristics({"BLOCK_M": lambda args: max(16, args["BLOCK_M"])})
 @triton.jit
@@ -2487,10 +2484,6 @@ if TLE_MM_ON:
             prune_configs_by={"early_config_prune": mm_stream_prune},
             warmup=5,
             rep=15,
-            flagtune_op_id="flaggems/mm",
-            flagtune_variant="tme_stream",
-            flagtune_pre_hook=mm_stream_descriptor_pre_hook,
-            policy="flagtune",
         )(mm_stream_tme_kernel.fn)
     )
 
@@ -2710,10 +2703,6 @@ if TLE_MM_ON:
             prune_configs_by={"early_config_prune": mm_tme_prune},
             warmup=5,
             rep=15,
-            flagtune_op_id="flaggems/mm",
-            flagtune_variant="tme",
-            flagtune_pre_hook=mm_tme_descriptor_pre_hook,
-            policy="flagtune",
         )(mm_tme_kernel)
     )
 

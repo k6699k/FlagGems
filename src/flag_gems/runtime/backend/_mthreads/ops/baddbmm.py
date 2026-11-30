@@ -28,7 +28,6 @@ from flag_gems.utils import libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
 
 from . import baddbmm_kernels as _baddbmm_kernels
-from .baddbmm_kernels.generic import generic_tuned_kernel as generic_tuned_kernel
 
 # Reuse the warp-specialized bmm pipeline: baddbmm is a batched GEMM whose
 # consumer only gains the extra beta * bias term before the store, so it shares
