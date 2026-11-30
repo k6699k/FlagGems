@@ -224,6 +224,18 @@ class TunedConfigLoader(object):
             ]
 
         fields = {
+            "mm_mthreads_tme": (
+                "ALGORITHM",
+                "BLOCK_M",
+                "BLOCK_N",
+                "BLOCK_TAIL",
+                "BLOCK_K",
+                "STAGES",
+                "CACHE_A",
+                "LEADER_ONLY",
+                "ROTATE_K",
+                "CONSUMER_WARPS",
+            ),
             "mm_mthreads_stream": (
                 "BLOCK_M",
                 "BLOCK_N",
@@ -233,6 +245,7 @@ class TunedConfigLoader(object):
                 "INNER_CACHE",
                 "OUTER_CACHE",
             ),
+            "mthreads_small_m_gemv": ("BLOCK_N", "BLOCK_K"),
             "baddbmm_mthreads_strided_b": ("BLOCK_M", "BLOCK_N", "BLOCK_K"),
             "mm_mthreads_splitk": ("BLOCK_M", "BLOCK_N", "BLOCK_K"),
             "mm_mthreads_ws": (
@@ -312,7 +325,7 @@ class TunedConfigLoader(object):
                 for w in ranges["w"]
             ]
 
-        if op_name == "baddbmm":
+        if op_name in ("baddbmm", "baddbmm_mthreads_fma"):
             return [
                 triton.Config(
                     {
@@ -652,7 +665,12 @@ class TunedConfigLoader(object):
                 for warps in ranges["w"]
             ]
 
-        if op_name in ("bmm_sqmma", "addmm_sqmma"):
+        if op_name in (
+            "bmm_sqmma",
+            "addmm_sqmma",
+            "bmm_mthreads_sqmma",
+            "addmm_mthreads_sqmma",
+        ):
             return [
                 triton.Config(
                     {
@@ -1048,6 +1066,16 @@ class TunedConfigLoader(object):
             os.path.dirname(__file__), "backend", "_mthreads", "tune_configs.yaml"
         )
         return {
+            "addmm_mthreads_sqmma": {
+                "yaml_op_name": "addmm_sqmma",
+                "key": ["M", "N", "K", "stride_im", "stride_in", "BETA_ZERO"],
+                "default_strategy": ["default"] * 6,
+            },
+            "bmm_mthreads_sqmma": {
+                "yaml_op_name": "bmm_sqmma",
+                "key": ["batch", "M", "N", "K"],
+                "default_strategy": ["default", "align32", "align32", "align32"],
+            },
             "addmm_mthreads_fma": {
                 "yaml_op_name": "addmm_mthreads_fma",
                 "key": [
@@ -1062,6 +1090,38 @@ class TunedConfigLoader(object):
                     "stride_in",
                     "stride_cm",
                     "stride_cn",
+                    "BETA_ZERO",
+                ],
+                "default_strategy": ["default"] * 12,
+            },
+            "baddbmm_mthreads_fma": {
+                "yaml_op_name": "baddbmm",
+                "key": [
+                    "batch",
+                    "M",
+                    "N",
+                    "K",
+                    "bias_batch_stride",
+                    "bias_M_stride",
+                    "bias_N_stride",
+                    "BETA_ZERO",
+                ],
+                "default_strategy": ["default"] * 8,
+            },
+            "mthreads_small_m_gemv": {
+                "yaml_op_name": "mthreads_small_m_gemv",
+                "key": [
+                    "BATCH",
+                    "LOGICAL_M",
+                    "M",
+                    "N",
+                    "K",
+                    "stride_bk",
+                    "stride_bn",
+                    "stride_bias_m",
+                    "stride_bias_n",
+                    "FUSE_BIAS",
+                    "BETA_ZERO",
                 ],
                 "default_strategy": ["default"] * 11,
             },
@@ -1074,6 +1134,11 @@ class TunedConfigLoader(object):
                 "yaml_op_name": "bmm_mthreads_fma",
                 "key": ["batch", "M", "N", "K"],
                 "default_strategy": ["default"] * 4,
+            },
+            "mm_mthreads_tme": {
+                "yaml_op_name": "mm_mthreads_tme",
+                "key": ["M", "N", "K", "TRANS_B", "DTYPE", "SPLIT_K", "NUM_SMS"],
+                "default_strategy": ["default"] * 7,
             },
             "mm_mthreads_stream": {
                 "yaml_op_name": "mm_mthreads_stream",

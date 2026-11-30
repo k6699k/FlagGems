@@ -26,7 +26,7 @@ import torch
 import triton
 import triton.language as tl
 
-from ..gemm_common import small_m_nn_gemv_kernel, small_m_nt_gemv_kernel
+from ..gemm_common import bmm_gemv_nn, bmm_gemv_nt
 
 DIRECT_BM1_BN1_BK32_PATH = "direct_b4_m1_n1_k32_bm1_bn1_bk32"
 DIRECT_NN_BM32_BN128_BK32_FP32_K71_PATH = (
@@ -358,8 +358,8 @@ def launch(
         if path == _CATALOG_NT_GEMV_PATH:
             block_n = 1
             block_k, num_warps = (2048, 4) if M == 1 else (4096, 8)
-            kernel = small_m_nt_gemv_kernel
-            grid = (N, batch)
+            kernel = bmm_gemv_nt
+            grid = lambda meta: (triton.cdiv(N, meta["BLOCK_N"]), batch)
         else:
             if path == _CATALOG_GEMV4_PATH:
                 block_n = 4 if _is_upstream_transpose_view(b) else 2
@@ -367,8 +367,8 @@ def launch(
             else:
                 block_n, block_k = (4, 4096) if M == 1 else (2, 2048)
             num_warps = 8
-            kernel = small_m_nn_gemv_kernel
-            grid = (triton.cdiv(N, block_n), M, batch)
+            kernel = bmm_gemv_nn
+            grid = lambda meta: (triton.cdiv(N, meta["BLOCK_N"]), M, batch)
         kernel[grid](
             a,
             b,
@@ -391,12 +391,13 @@ def launch(
             M=M,
             N=N,
             K=K,
-            BLOCK_N=block_n,
-            BLOCK_K=block_k,
+            BATCH=batch,
+            LOGICAL_M=M,
+            DEFAULT_BLOCK_N=block_n,
+            DEFAULT_BLOCK_K=block_k,
+            DEFAULT_WARPS=num_warps,
             FUSE_BIAS=False,
             BETA_ZERO=True,
-            num_warps=num_warps,
-            num_stages=1,
         )
         return
     if path.startswith(_CATALOG_PATH_PREFIX):

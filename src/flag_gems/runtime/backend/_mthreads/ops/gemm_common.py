@@ -14,10 +14,12 @@
 
 """Small kernels shared by the MThreads GEMM-family operators."""
 
+from pathlib import Path
+
 import triton
 import triton.language as tl
 
-from flag_gems.utils import libentry
+from flag_gems.utils import libentry, libtuner
 
 
 @libentry()
@@ -48,6 +50,11 @@ def small_m_nt_gemv_kernel(
     BLOCK_K: tl.constexpr,
     FUSE_BIAS: tl.constexpr,
     BETA_ZERO: tl.constexpr,
+    BATCH: tl.constexpr = 1,
+    LOGICAL_M: tl.constexpr = 1,
+    DEFAULT_BLOCK_N: tl.constexpr = 1,
+    DEFAULT_BLOCK_K: tl.constexpr = 1,
+    DEFAULT_WARPS: tl.constexpr = 4,
 ):
     """Compute one or two rows against a physical ``[B, N, K]`` tensor."""
 
@@ -210,6 +217,11 @@ def small_m_nn_gemv_kernel(
     BLOCK_K: tl.constexpr,
     FUSE_BIAS: tl.constexpr,
     BETA_ZERO: tl.constexpr,
+    BATCH: tl.constexpr = 1,
+    LOGICAL_M: tl.constexpr = 1,
+    DEFAULT_BLOCK_N: tl.constexpr = 1,
+    DEFAULT_BLOCK_K: tl.constexpr = 1,
+    DEFAULT_WARPS: tl.constexpr = 4,
 ):
     """Reduce one row against adjacent columns of NN or NT weights."""
 
@@ -253,4 +265,83 @@ def small_m_nn_gemv_kernel(
     )
 
 
-__all__ = ["small_m_nn_gemv_kernel", "small_m_nt_gemv_kernel"]
+def _gemv_candidates(configs, named_args, **kwargs):
+    if configs and not configs[0].kwargs:
+        # Default schedules inherit each upstream call's tile sizes and launch
+        # width. Expand and model candidates already specify their own tiles.
+        args = {**named_args, **kwargs}
+        return [
+            triton.Config(
+                {
+                    "BLOCK_N": args["DEFAULT_BLOCK_N"],
+                    "BLOCK_K": args["DEFAULT_BLOCK_K"],
+                },
+                num_warps=args["DEFAULT_WARPS"],
+                num_stages=1,
+            )
+        ]
+    return configs
+
+
+def _make_gemv_tuner(op, variant, entry):
+    return libentry()(
+        libtuner(
+            configs=[
+                triton.Config({}, num_warps=w, num_stages=1) for w in (2, 4, 8, 16)
+            ],
+            key=[
+                "BATCH",
+                "LOGICAL_M",
+                "M",
+                "N",
+                "K",
+                "stride_bk",
+                "stride_bn",
+                "stride_bias_m",
+                "stride_bias_n",
+                "FUSE_BIAS",
+                "BETA_ZERO",
+            ],
+            flagtune_op_name=op,
+            flagtune_expand_op_name="mthreads_small_m_gemv",
+            flagtune_yaml_path=str(
+                Path(__file__).resolve().parents[1]
+                / "small_m_gemv_mthreads_expand.yaml"
+            ),
+            flagtune_op_id=f"flaggems/{op}",
+            flagtune_variant=variant,
+            # BMM passes out as a dummy bias; keep its public three-dtype identity.
+            flagtune_dtype_resolver=(
+                (lambda args: (args["a"].dtype, args["b"].dtype, args["out"].dtype))
+                if op == "bmm"
+                else None
+            ),
+            prune_configs_by={"early_config_prune": _gemv_candidates},
+            use_cuda_graph=True,
+            disable_aabs=True,
+            policy="flagtune",
+        )(entry.jit_function)
+    )
+
+
+def _gemv_pair(op):
+    return (
+        _make_gemv_tuner(op, "gemv_nn", small_m_nn_gemv_kernel),
+        _make_gemv_tuner(op, "gemv_nt", small_m_nt_gemv_kernel),
+    )
+
+
+addmm_gemv_nn, addmm_gemv_nt = _gemv_pair("addmm")
+bmm_gemv_nn, bmm_gemv_nt = _gemv_pair("bmm")
+baddbmm_gemv_nn, baddbmm_gemv_nt = _gemv_pair("baddbmm")
+
+__all__ = [
+    "small_m_nn_gemv_kernel",
+    "small_m_nt_gemv_kernel",
+    "addmm_gemv_nn",
+    "addmm_gemv_nt",
+    "bmm_gemv_nn",
+    "bmm_gemv_nt",
+    "baddbmm_gemv_nn",
+    "baddbmm_gemv_nt",
+]

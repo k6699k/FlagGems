@@ -24,7 +24,7 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import broadcastable_to, libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
 
-from .gemm_common import small_m_nn_gemv_kernel, small_m_nt_gemv_kernel
+from .gemm_common import addmm_gemv_nn, addmm_gemv_nt
 
 # Reuse the warp-specialized mm building blocks.  addmm is a single GEMM with
 # a bias epilogue, so it shares the tuned 256x256x64 tile pipeline, the
@@ -184,15 +184,14 @@ def _launch_addmm_gemv(
     if out is None:
         out = torch.empty((m, n), dtype=mat1.dtype, device=mat1.device)
     bias, stride_bias_m, stride_bias_n, _, _ = _prepare_bias(bias, out)
-    grid_n = triton.cdiv(n, block_n)
     if separate_rows and n > 1 and mat2.is_contiguous():
         # Adjacent columns in NN layout share the K loop and can reduce once.
-        kernel = small_m_nn_gemv_kernel
-        grid = (grid_n, m, 1)
+        kernel = addmm_gemv_nn
+        grid = lambda meta: (triton.cdiv(n, meta["BLOCK_N"]), m, 1)
         row_as_batch = False
     else:
-        kernel = small_m_nt_gemv_kernel
-        grid = (grid_n, m if separate_rows else 1)
+        kernel = addmm_gemv_nt
+        grid = lambda meta: (triton.cdiv(n, meta["BLOCK_N"]), m if separate_rows else 1)
         row_as_batch = separate_rows
 
     with torch_device_fn.device(mat1.device):
@@ -218,12 +217,13 @@ def _launch_addmm_gemv(
             M=1 if row_as_batch else m,
             N=n,
             K=k,
-            BLOCK_N=block_n,
-            BLOCK_K=block_k,
+            BATCH=1,
+            LOGICAL_M=m,
+            DEFAULT_BLOCK_N=block_n,
+            DEFAULT_BLOCK_K=block_k,
+            DEFAULT_WARPS=num_warps,
             FUSE_BIAS=True,
             BETA_ZERO=float(beta) == 0.0,
-            num_warps=num_warps,
-            num_stages=1,
         )
     return out
 
@@ -562,6 +562,7 @@ def _small_m_tle_eligible(bias, mat1, mat2, out):
         "stride_in",
         "stride_cm",
         "stride_cn",
+        "BETA_ZERO",
     ],
     flagtune_op_name="addmm",
     flagtune_expand_op_name="addmm_mthreads_fma",
@@ -964,12 +965,11 @@ def addmm_sqmma_descriptor_pre_hook(nargs):
             pre_hook=addmm_sqmma_descriptor_pre_hook,
         ),
     ],
-    key=["M", "N", "K"],
-    strategy=["default", "default", "default"],
+    key=["M", "N", "K", "stride_im", "stride_in", "BETA_ZERO"],
     warmup=5,
     rep=5,
     flagtune_op_name="addmm",
-    flagtune_expand_op_name="addmm_sqmma",
+    flagtune_expand_op_name="addmm_mthreads_sqmma",
     flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
     flagtune_pre_hook=addmm_sqmma_descriptor_pre_hook,
     flagtune_op_id="flaggems/addmm",

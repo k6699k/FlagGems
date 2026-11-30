@@ -25,6 +25,9 @@ from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
 
+from .gemm_common import bmm_gemv_nn as bmm_gemv_nn
+from .gemm_common import bmm_gemv_nt as bmm_gemv_nt
+
 # Reuse the warp-specialized mm building blocks: the TLE tile pipeline, the
 # column-panel rasterization helper and the tuned 256x256x64 tile shape are
 # shared with the single-GEMM path, only the batch bookkeeping differs.
@@ -361,12 +364,12 @@ _SQMMA_MAX_BLOCK_M = 128
             pre_hook=bmm_sqmma_descriptor_pre_hook,
         ),
     ],
-    key=["M", "N", "K"],
-    strategy=["align32", "align32", "align32"],
+    key=["batch", "M", "N", "K"],
+    strategy=["default", "align32", "align32", "align32"],
     warmup=5,
     rep=5,
     flagtune_op_name="bmm",
-    flagtune_expand_op_name="bmm_sqmma",
+    flagtune_expand_op_name="bmm_mthreads_sqmma",
     flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
     flagtune_pre_hook=bmm_sqmma_descriptor_pre_hook,
     flagtune_op_id="flaggems/bmm",

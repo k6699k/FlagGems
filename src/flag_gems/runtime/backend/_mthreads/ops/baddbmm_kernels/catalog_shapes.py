@@ -21,7 +21,7 @@ import triton.language as tl
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry, libtuner
 
-from ..gemm_common import small_m_nn_gemv_kernel, small_m_nt_gemv_kernel
+from ..gemm_common import baddbmm_gemv_nn, baddbmm_gemv_nt
 
 
 def _supported_b_layout(tensor):
@@ -248,13 +248,12 @@ def launch(bias, a, b, out=None, *, alpha=1.0, beta=1.0):
         raise ValueError("unsupported direct baddbmm shape")
     algorithm, _, block_n, block_k, num_warps = config
     if algorithm in ("row_gemv", "nt_gemv"):
-        columns = triton.cdiv(n, block_n)
         if algorithm == "row_gemv":
-            gemv_kernel = small_m_nn_gemv_kernel
-            grid = (columns, m, batch)
+            gemv_kernel = baddbmm_gemv_nn
+            grid = lambda meta: (triton.cdiv(n, meta["BLOCK_N"]), m, batch)
         else:
-            gemv_kernel = small_m_nt_gemv_kernel
-            grid = (columns, batch)
+            gemv_kernel = baddbmm_gemv_nt
+            grid = lambda meta: (triton.cdiv(n, meta["BLOCK_N"]), batch)
         with torch_device_fn.device(a.device):
             gemv_kernel[grid](
                 a,
@@ -278,12 +277,13 @@ def launch(bias, a, b, out=None, *, alpha=1.0, beta=1.0):
                 M=m,
                 N=n,
                 K=k,
-                BLOCK_N=block_n,
-                BLOCK_K=block_k,
+                BATCH=batch,
+                LOGICAL_M=m,
+                DEFAULT_BLOCK_N=block_n,
+                DEFAULT_BLOCK_K=block_k,
+                DEFAULT_WARPS=num_warps,
                 FUSE_BIAS=True,
                 BETA_ZERO=float(beta) == 0.0,
-                num_warps=num_warps,
-                num_stages=1,
             )
         return out
     grid = lambda meta: (

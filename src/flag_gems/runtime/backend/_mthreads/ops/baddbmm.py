@@ -28,6 +28,9 @@ from flag_gems.utils import libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
 
 from . import baddbmm_kernels as _baddbmm_kernels
+from .baddbmm_kernels.catalog_shapes import (
+    _baddbmm_strided_b_kernel as _baddbmm_strided_b_kernel,
+)
 
 # Reuse the warp-specialized bmm pipeline: baddbmm is a batched GEMM whose
 # consumer only gains the extra beta * bias term before the store, so it shares
@@ -45,6 +48,8 @@ from .bmm import (  # noqa: E402
     bmm_sqmma,
     is_sqmma_compatible,
 )
+from .gemm_common import baddbmm_gemv_nn as baddbmm_gemv_nn
+from .gemm_common import baddbmm_gemv_nt as baddbmm_gemv_nt
 from .mm import _ws_rasterization_2d_column  # noqa: E402
 
 try:
@@ -72,12 +77,21 @@ EXPAND_CONFIG_FILENAME = os.path.normpath(
 @libentry()
 @libtuner(
     configs=runtime.get_tuned_config("baddbmm"),
-    key=["M", "N", "K"],
-    strategy=["align32", "align32", "align32"],
+    key=[
+        "batch",
+        "M",
+        "N",
+        "K",
+        "bias_batch_stride",
+        "bias_M_stride",
+        "bias_N_stride",
+        "BETA_ZERO",
+    ],
+    strategy=["default", "align32", "align32", "align32"] + ["default"] * 4,
     warmup=5,
     rep=10,
     flagtune_op_name="baddbmm",
-    flagtune_expand_op_name="baddbmm",
+    flagtune_expand_op_name="baddbmm_mthreads_fma",
     flagtune_yaml_path=EXPAND_CONFIG_FILENAME,
     flagtune_op_id="flaggems/baddbmm",
     flagtune_variant="fma",
@@ -95,6 +109,8 @@ def baddbmm_kernel(
     M,
     N,
     K,
+    batch,
+    BETA_ZERO: tl.constexpr,
     TILE_M: tl.constexpr,
     TILE_N: tl.constexpr,
     TILE_K: tl.constexpr,
@@ -188,9 +204,11 @@ def baddbmm_kernel(
         if not DIVISIBLE_N:
             mask_c &= offs_n[None, :] < N
 
-    bi = tl.load(bias_ptrs, mask=mask_c)
-    out = accumulator * alpha + bi * beta
-    o = out.to(bi.dtype)
+    out = accumulator * alpha
+    if not BETA_ZERO:
+        bi = tl.load(bias_ptrs, mask=mask_c)
+        out += bi * beta
+    o = out.to(O.dtype.element_ty)
     tl.store(o_ptrs, o, mask=mask_c)
 
 
@@ -220,6 +238,8 @@ def _baddbmm_launch(bias, A, B, beta, alpha, out):
             M,
             N,
             K,
+            batch,
+            BETA_ZERO=float(beta) == 0.0,
             bias_batch_stride=bias_batch_stride,
             bias_M_stride=bias_M_stride,
             bias_N_stride=bias_N_stride,
