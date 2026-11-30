@@ -19,8 +19,10 @@ bmm_sqmma:
         BLOCK_SIZE_M: block_m
         BLOCK_SIZE_N: block_n
         BLOCK_SIZE_K: block_k
+        GROUP_M: group_m
       num_stages: stages
       num_warps: warps
+    group_m: [8]
     block_m:
       - 32
       - 64

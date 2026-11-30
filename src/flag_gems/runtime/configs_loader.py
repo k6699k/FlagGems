@@ -640,6 +640,7 @@ class TunedConfigLoader(object):
                         "BLOCK_SIZE_M": block_m,
                         "BLOCK_SIZE_N": block_n,
                         "BLOCK_SIZE_K": block_k,
+                        **({"GROUP_M": group_m} if group_m is not None else {}),
                     },
                     num_stages=s,
                     num_warps=w,
@@ -648,6 +649,7 @@ class TunedConfigLoader(object):
                 for block_m in ranges["BLOCK_M"]
                 for block_n in ranges["BLOCK_N"]
                 for block_k in ranges["BLOCK_K"]
+                for group_m in ranges.get("GROUP_M", [None])
                 for s in ranges["s"]
                 for w in ranges["w"]
             ]
