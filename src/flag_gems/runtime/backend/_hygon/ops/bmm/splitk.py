@@ -24,6 +24,8 @@ from flag_gems import runtime
 from flag_gems.utils import libentry, libtuner
 from flag_gems.utils.libentry import LibTunerRunMode
 
+from ...utils.tuning import SharedGemmTuner, use_tuned_path
+
 
 @triton.jit
 def _partials(
@@ -82,10 +84,13 @@ def _partials(
     tl.store(P + offsets, acc, (rm[:, None] < M) & (rn[None, :] < N))
 
 
+_SPLITK_KEY = ["BATCH", "M", "N", "K", "AB", "AM", "AK", "BB", "BK", "BN", "SPLITS"]
+
+
 @libentry(cache_binding=True)
 @libtuner(
     configs=runtime.get_tuned_config("bmm_splitk"),
-    key=["BATCH", "M", "N", "K", "AB", "AM", "AK", "BB", "BK", "BN", "SPLITS"],
+    key=_SPLITK_KEY,
     use_cuda_graph=True,
     warmup=5,
     rep=20,
@@ -111,6 +116,28 @@ def _small_partials(
     TK: tl.constexpr,
 ):
     _partials(A, B, P, M, N, K, AB, AM, AK, BB, BK, BN, BATCH, SPLITS, TM, TN, TK)
+
+
+def make_small_splitk_tuner(op_name):
+    # The producer writes FP32 partials. Use the public operator's dtype
+    # signature so its model package is independent of the workspace dtype.
+    tensor_count = 3 if op_name == "bmm" else 4
+    return libentry(cache_binding=True)(
+        libtuner(
+            configs=runtime.get_tuned_config("bmm_splitk"),
+            key=_SPLITK_KEY,
+            policy=SharedGemmTuner,
+            flagtune_op_name=op_name,
+            flagtune_op_id=f"flaggems/{op_name}",
+            flagtune_variant="hygon_small_splitk",
+            flagtune_expand_op_name="small_splitk_hygon",
+            flagtune_dtype_resolver=lambda args: (args["A"].dtype,) * tensor_count,
+            disable_aabs=True,
+            use_cuda_graph=True,
+            warmup=5,
+            rep=20,
+        )(_partials)
+    )
 
 
 @triton.jit
@@ -304,7 +331,7 @@ def _dot_long_k(
 
 
 def launch_small_splitk(
-    a, b, out, bias=None, alpha=1, beta=0, *, splits=None, bias_strides=None
+    a, b, out, bias=None, alpha=1, beta=0, *, splits=None, bias_strides=None, tuner=None
 ):
     """Allocate fresh FP32 partials and apply the epilogue in the reduction."""
     m, k = a.shape[-2:]
@@ -314,8 +341,10 @@ def launch_small_splitk(
         splits = small_splitk_count(batch, m, n, k, a.dtype)
     if not splits:
         return False
+    tuned = tuner is not None and use_tuned_path(tuner.fn, A=a, B=b)
     if (
-        m <= 4
+        not tuned
+        and m <= 4
         and 64 <= batch * m * n <= 2048
         and k <= 8192
         and a.stride(-1) == b.stride(-2) == 1
@@ -354,6 +383,14 @@ def launch_small_splitk(
     )
     finish_grid = ((batch * m * n + 255) // 256, 1, 1)
     bias_arg = bias if bias is not None else out
+    if tuned:
+        # Keep the original split count and reduction. The producer uses
+        # LibEntry's model-aware cache rather than the fixed two-launch plan.
+        tuner[lambda meta: _small_splitk_grid(meta, batch, m, n, splits)](
+            a, b, partials, *args
+        )
+        _launch_reduction(partials, out, bias_arg, finish_args, finish_grid)
+        return True
     key = _splitk_launch_key(
         (a, b, partials, out, bias_arg), args, finish_args, alpha, beta
     )

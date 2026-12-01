@@ -18,7 +18,7 @@ pretune:
   dispatch:
     policy: first_match
     explicit_variant_selection: true
-    order: [hygon_pipeline]
+    order: [hygon_pipeline, hygon_small_splitk, hygon_compact]
   benchmark:
     tensors:
       a: {factory: randn, shape: [BATCH, M, K], dtype: runtime, layout: A_layout}
@@ -81,3 +81,71 @@ variants:
       - {name: num_warps, op: ident, args: [num_warps]}
       - {name: num_stages, op: ident, args: [num_stages]}
       - {name: k_iterations, op: cdiv, args: [K, TK]}
+
+  hygon_small_splitk:
+    inputs:
+      BATCH: {min: 1}
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+      AB: {default: 0}
+      AM: {default: 0}
+      AK: {default: 0}
+      BB: {default: 0}
+      BK: {default: 0}
+      BN: {default: 0}
+      SPLITS: {default: 1}
+    when: {op: ge, args: [K, 1024]}
+    params:
+      TM: {values: [16, 32, 64]}
+      TN: {values: [16, 32, 64]}
+      TK: {values: [32, 64, 128]}
+      num_warps: {values: [4, 8]}
+      num_stages: {values: [2]}
+    features:
+      - {name: BATCH, op: ident, args: [BATCH]}
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
+      - {name: AB, op: ident, args: [AB]}
+      - {name: AM, op: ident, args: [AM]}
+      - {name: AK, op: ident, args: [AK]}
+      - {name: BB, op: ident, args: [BB]}
+      - {name: BK, op: ident, args: [BK]}
+      - {name: BN, op: ident, args: [BN]}
+      - {name: SPLITS, op: ident, args: [SPLITS]}
+      - {name: TM, op: ident, args: [TM]}
+      - {name: TN, op: ident, args: [TN]}
+      - {name: TK, op: ident, args: [TK]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: num_stages, op: ident, args: [num_stages]}
+
+  hygon_compact:
+    inputs:
+      BATCH: {default: 1, min: 1}
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+      BK: {default: 0}
+      BN: {default: 0}
+    when: {op: gt, args: [K, 0]}
+    params:
+      BLOCK_M: {values: [32, 64]}
+      BLOCK_N: {values: [32, 64, 128]}
+      BLOCK_K: {values: [32, 64, 128]}
+      GROUP_M: {values: [1, 4]}
+      num_warps: {values: [2, 4, 8]}
+      num_stages: {values: [1, 2]}
+    features:
+      - {name: BATCH, op: ident, args: [BATCH]}
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
+      - {name: BK, op: ident, args: [BK]}
+      - {name: BN, op: ident, args: [BN]}
+      - {name: BLOCK_M, op: ident, args: [BLOCK_M]}
+      - {name: BLOCK_N, op: ident, args: [BLOCK_N]}
+      - {name: BLOCK_K, op: ident, args: [BLOCK_K]}
+      - {name: GROUP_M, op: ident, args: [GROUP_M]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: num_stages, op: ident, args: [num_stages]}

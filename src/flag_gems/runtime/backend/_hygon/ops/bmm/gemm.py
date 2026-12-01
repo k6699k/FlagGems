@@ -18,7 +18,10 @@ import torch
 import triton
 import triton.language as tl
 
+from flag_gems.utils import libentry, libtuner
 from flag_gems.utils.triton_version_utils import HAS_TLE
+
+from ...utils.tuning import SharedGemmTuner, use_tuned_path
 
 if HAS_TLE:
     import triton.experimental.tle.language as tle
@@ -95,7 +98,36 @@ def baddbmm_kernel(
     tl.store(Out + batch * OB + rm[:, None] * OM + rn[None, :] * ON, acc, mask)
 
 
-def launch_compact_gemm(a, b, out, bias=None):
+def make_compact_gemm_tuner(op):
+    tensor_names = ("A", "B", "Out") if op == "bmm" else ("A", "B", "Bias", "Out")
+    return libentry()(
+        libtuner(
+            configs=[
+                triton.Config(
+                    {"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 128, "GROUP_M": 1},
+                    num_warps=2,
+                    num_stages=2,
+                )
+            ],
+            key=["BATCH", "M", "N", "K", "BK", "BN"],
+            policy=SharedGemmTuner,
+            flagtune_op_name=op,
+            flagtune_op_id=f"flaggems/{op}",
+            flagtune_variant="hygon_compact",
+            flagtune_dtype_resolver=lambda args: tuple(
+                args[k].dtype for k in tensor_names
+            ),
+            flagtune_expand_op_name="compact_gemm_hygon",
+            strategy="default",
+            warmup=2,
+            rep=8,
+            use_cuda_graph=True,
+            disable_aabs=True,
+        )(baddbmm_kernel)
+    )
+
+
+def launch_compact_gemm(a, b, out, bias=None, *, tuner=None):
     # The two-warp configuration is intended for compact FP16/BF16
     # matrices with enough output tiles to occupy the device.
     if a.dtype not in (torch.float16, torch.bfloat16):
@@ -133,8 +165,7 @@ def launch_compact_gemm(a, b, out, bias=None):
         c_strides = (0, *c_strides)
     bm = 64 if column_major and tiles >= 256 else 32
     bk = 64 if not column_major and tiles >= 256 else 128
-    grid = (triton.cdiv(m, bm) * (n // 64), batch)
-    baddbmm_kernel[grid](
+    args = (
         a,
         b,
         out if bias is None else bias,
@@ -148,6 +179,19 @@ def launch_compact_gemm(a, b, out, bias=None):
         *out_strides,
         1,
         int(bias is not None),
+    )
+    if tuner is not None and use_tuned_path(
+        tuner.fn, A=a, B=b, Bias=out if bias is None else bias, Out=out
+    ):
+        grid = lambda cfg: (
+            triton.cdiv(m, cfg["BLOCK_M"]) * triton.cdiv(n, cfg["BLOCK_N"]),
+            batch,
+        )
+        tuner[grid](*args, BATCH=batch, matrix_instr_nonkdim=16)
+        return True
+    grid = (triton.cdiv(m, bm) * (n // 64), batch)
+    baddbmm_kernel[grid](
+        *args,
         bm,
         64,
         bk,

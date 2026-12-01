@@ -189,8 +189,8 @@ variants:
     when: {op: gt, args: [K, 0]}
     params:
       BN: {values: [1, 2, 4, 8]}
-      BK: {values: [256, 512, 1024, 2048]}
-      num_warps: {values: [2, 4]}
+      BK: {values: [128, 256, 512, 1024, 2048]}
+      num_warps: {values: [2, 4, 8]}
       num_stages: {values: [2]}
     features:
       - {name: M, op: ident, args: [M]}

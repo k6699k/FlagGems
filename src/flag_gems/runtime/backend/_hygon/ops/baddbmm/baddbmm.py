@@ -25,8 +25,12 @@ from flag_gems.ops.sum import sum_dim
 from flag_gems.runtime import torch_device_fn
 
 from ..bmm.bmm import check_out_autograd, copy_tensor
-from ..bmm.gemm import launch_compact_gemm
-from ..bmm.splitk import launch_small_splitk, small_splitk_count
+from ..bmm.gemm import launch_compact_gemm, make_compact_gemm_tuner
+from ..bmm.splitk import (
+    launch_small_splitk,
+    make_small_splitk_tuner,
+    small_splitk_count,
+)
 from .kernels import (
     _bias_kernel,
     _pack_b,
@@ -36,6 +40,9 @@ from .kernels import (
 )
 
 logger = logging.getLogger(__name__)
+
+_SMALL_SPLITK_TUNER = make_small_splitk_tuner("baddbmm")
+_COMPACT_TUNER = make_compact_gemm_tuner("baddbmm")
 
 
 def _algorithm(batch, m, n, k, dtype):
@@ -102,10 +109,20 @@ def _launch(bias, a, b, beta, alpha, out, bias_strides):
         splits = small_splitk_count(batch, m, n, k, a.dtype)
         if splits:
             launch_small_splitk(
-                a, b, out, bias, alpha, beta, splits=splits, bias_strides=bias_strides
+                a,
+                b,
+                out,
+                bias,
+                alpha,
+                beta,
+                splits=splits,
+                bias_strides=bias_strides,
+                tuner=_SMALL_SPLITK_TUNER,
             )
             return out
-        if alpha == beta == 1 and launch_compact_gemm(a, b, out, bias):
+        if alpha == beta == 1 and launch_compact_gemm(
+            a, b, out, bias, tuner=_COMPACT_TUNER
+        ):
             return out
         algorithm = _algorithm(batch, m, n, k, a.dtype)
         if algorithm == "packed":

@@ -44,6 +44,10 @@ class vendors(Enum):
 
 
 DEFAULT_STRATEGIES = {
+    "small_splitk_hygon": ["default"] * 11,
+    "compact_gemm_hygon": ["default"] * 6,
+    "addmm_hygon_short_k": ["default"] * 4,
+    "addmm_hygon_tiled": ["default"] * 3,
     "addmm_hygon": ["default"] * 7,
     "bmm_hygon": ["default"] * 15,
     "baddbmm_hygon": ["default"] * 18,
@@ -212,6 +216,22 @@ DEFAULT_STRATEGIES = {
 }
 
 OP_KEY_ORDERS = {
+    "small_splitk_hygon": [
+        "BATCH",
+        "M",
+        "N",
+        "K",
+        "AB",
+        "AM",
+        "AK",
+        "BB",
+        "BK",
+        "BN",
+        "SPLITS",
+    ],
+    "compact_gemm_hygon": ["BATCH", "M", "N", "K", "BK", "BN"],
+    "addmm_hygon_short_k": ["M", "N", "K", "COLUMN_B"],
+    "addmm_hygon_tiled": ["M", "N", "K"],
     "addmm_hygon": ["M", "N", "K", "stride_bk", "stride_bn", "stride_im", "stride_in"],
     "bmm_hygon": [
         "BATCH",

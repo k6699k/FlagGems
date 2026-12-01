@@ -44,12 +44,33 @@ _MM_RUNTIME_OPS = {
     },
 }
 
+_HYGON_SHARED_GEMM_OPS = {
+    "hygon_compact": "compact_gemm_hygon",
+    "hygon_small_splitk": "small_splitk_hygon",
+}
+
 _RUNTIME_OPS = {
     "flaggems/mm": _MM_RUNTIME_OPS,
-    "flaggems/addmm": {"hygon": {"hygon_gemm": "addmm_hygon"}},
-    "flaggems/bmm": {"hygon": {"hygon_pipeline": "bmm_hygon"}},
+    "flaggems/addmm": {
+        "hygon": {
+            **_HYGON_SHARED_GEMM_OPS,
+            "hygon_gemm": "addmm_hygon",
+            "hygon_short_k": "addmm_hygon_short_k",
+            "hygon_medium": "addmm_hygon_tiled",
+            "hygon_rowmajor": "addmm_hygon_tiled",
+            "hygon_column": "addmm_hygon_tiled",
+            "hygon_dense_medium": "addmm_hygon_tiled",
+        }
+    },
+    "flaggems/bmm": {
+        "hygon": {**_HYGON_SHARED_GEMM_OPS, "hygon_pipeline": "bmm_hygon"}
+    },
     "flaggems/baddbmm": {
-        "hygon": {"hygon_gemm": "baddbmm_hygon", "hygon_packed": "baddbmm_packed"}
+        "hygon": {
+            **_HYGON_SHARED_GEMM_OPS,
+            "hygon_gemm": "baddbmm_hygon",
+            "hygon_packed": "baddbmm_packed",
+        }
     },
     "flaggems/router_gemm": {
         "hygon": {

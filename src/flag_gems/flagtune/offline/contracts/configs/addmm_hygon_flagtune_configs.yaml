@@ -17,7 +17,7 @@ pretune:
   dispatch:
     policy: first_match
     explicit_variant_selection: true
-    order: [hygon_gemm]
+    order: [hygon_gemm, hygon_compact, hygon_small_splitk, hygon_short_k, hygon_dense_medium, hygon_medium, hygon_column, hygon_rowmajor]
   benchmark:
     tensors:
       bias: {factory: randn, shape: [M, N], dtype: runtime}
@@ -61,3 +61,121 @@ variants:
       - {name: num_stages, op: ident, args: [num_stages]}
       - {name: num_warps, op: ident, args: [num_warps]}
       - {name: k_iterations, op: cdiv, args: [K, BLOCK_SIZE_K]}
+
+  hygon_compact:
+    inputs:
+      BATCH: {default: 1, min: 1}
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+      BK: {default: 0}
+      BN: {default: 0}
+    when: {op: gt, args: [K, 0]}
+    params:
+      BLOCK_M: {values: [32, 64]}
+      BLOCK_N: {values: [32, 64, 128]}
+      BLOCK_K: {values: [32, 64, 128]}
+      GROUP_M: {values: [1, 4]}
+      num_warps: {values: [2, 4, 8]}
+      num_stages: {values: [1, 2]}
+    features:
+      - {name: BATCH, op: ident, args: [BATCH]}
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
+      - {name: BK, op: ident, args: [BK]}
+      - {name: BN, op: ident, args: [BN]}
+      - {name: BLOCK_M, op: ident, args: [BLOCK_M]}
+      - {name: BLOCK_N, op: ident, args: [BLOCK_N]}
+      - {name: BLOCK_K, op: ident, args: [BLOCK_K]}
+      - {name: GROUP_M, op: ident, args: [GROUP_M]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: num_stages, op: ident, args: [num_stages]}
+
+  hygon_short_k:
+    inputs:
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+      COLUMN_B: {default: 0}
+    when: {op: gt, args: [K, 0]}
+    params:
+      BN: {values: [1, 2, 4, 8, 16, 32, 64, 128]}
+      num_warps: {values: [1, 2, 4, 8]}
+      num_stages: {values: [1]}
+    features:
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
+      - {name: COLUMN_B, op: ident, args: [COLUMN_B]}
+      - {name: BN, op: ident, args: [BN]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: num_stages, op: ident, args: [num_stages]}
+
+  hygon_medium: &tiled
+    inputs:
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+    when: {op: gt, args: [K, 0]}
+    params:
+      BLOCK_SIZE_M: {values: [64, 128]}
+      BLOCK_SIZE_N: {values: [64, 128, 256]}
+      BLOCK_SIZE_K: {values: [32, 64]}
+      GROUP_SIZE_M: {values: [1, 4, 8]}
+      num_warps: {values: [4, 8]}
+      num_stages: {values: [1, 2]}
+    features:
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
+      - {name: BLOCK_SIZE_M, op: ident, args: [BLOCK_SIZE_M]}
+      - {name: BLOCK_SIZE_N, op: ident, args: [BLOCK_SIZE_N]}
+      - {name: BLOCK_SIZE_K, op: ident, args: [BLOCK_SIZE_K]}
+      - {name: GROUP_SIZE_M, op: ident, args: [GROUP_SIZE_M]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: num_stages, op: ident, args: [num_stages]}
+
+  hygon_column: *tiled
+
+  hygon_dense_medium: *tiled
+
+  hygon_rowmajor: *tiled
+
+  hygon_small_splitk:
+    inputs:
+      BATCH: {default: 1, min: 1}
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+      AB: {default: 0}
+      AM: {default: 0}
+      AK: {default: 0}
+      BB: {default: 0}
+      BK: {default: 0}
+      BN: {default: 0}
+      SPLITS: {default: 1}
+    when: {op: ge, args: [K, 1024]}
+    params:
+      TM: {values: [16, 32, 64]}
+      TN: {values: [16, 32, 64]}
+      TK: {values: [32, 64, 128]}
+      num_warps: {values: [4, 8]}
+      num_stages: {values: [2]}
+    features:
+      - {name: BATCH, op: ident, args: [BATCH]}
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
+      - {name: AB, op: ident, args: [AB]}
+      - {name: AM, op: ident, args: [AM]}
+      - {name: AK, op: ident, args: [AK]}
+      - {name: BB, op: ident, args: [BB]}
+      - {name: BK, op: ident, args: [BK]}
+      - {name: BN, op: ident, args: [BN]}
+      - {name: SPLITS, op: ident, args: [SPLITS]}
+      - {name: TM, op: ident, args: [TM]}
+      - {name: TN, op: ident, args: [TN]}
+      - {name: TK, op: ident, args: [TK]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: num_stages, op: ident, args: [num_stages]}

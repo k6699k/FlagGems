@@ -40,10 +40,13 @@ from flag_gems.utils.libentry import (
 )
 
 from . import regular
-from .gemm import launch_compact_gemm
-from .splitk import launch_small_splitk, launch_splitk
+from .gemm import launch_compact_gemm, make_compact_gemm_tuner
+from .splitk import launch_small_splitk, launch_splitk, make_small_splitk_tuner
 
 logger = logging.getLogger(__name__)
+
+_SMALL_SPLITK_TUNER = make_small_splitk_tuner("bmm")
+_COMPACT_TUNER = make_compact_gemm_tuner("bmm")
 
 
 def select_kernel(dtype, batch, m, n, k):
@@ -855,9 +858,9 @@ def _dispatch_bmm(A, B, out):
                 enable_fp_fusion=True,
             )
             return out
-        if launch_small_splitk(A, B, out):
+        if launch_small_splitk(A, B, out, tuner=_SMALL_SPLITK_TUNER):
             return out
-        if launch_compact_gemm(A, B, out):
+        if launch_compact_gemm(A, B, out, tuner=_COMPACT_TUNER):
             return out
         if _launch_autotuned(A, B, out):
             return out

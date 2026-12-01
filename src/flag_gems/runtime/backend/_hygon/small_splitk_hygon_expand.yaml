@@ -1,0 +1,12 @@
+# Split count and reduction stay fixed while the partial GEMM tile is tuned.
+small_splitk_hygon:
+- gen: true
+  param_map:
+    META: {TM: m, TN: n, TK: k}
+    num_warps: warps
+    num_stages: stages
+  m: [16, 32, 64]
+  n: [16, 32, 64]
+  k: [32, 64, 128]
+  warps: [4, 8]
+  stages: [2]

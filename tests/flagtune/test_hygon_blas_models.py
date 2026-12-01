@@ -30,6 +30,7 @@ def test_training_and_inference_share_hygon_candidate_space(op):
         assert train and [c.all_kwargs() for c in train] == [
             c.all_kwargs() for c in infer
         ]
+        assert len({tuple(sorted(c.all_kwargs().items())) for c in train}) >= 20
         assert all(variant.param_space.validate(c.all_kwargs()) for c in train)
 
 
@@ -69,3 +70,15 @@ def test_router_gemm_dispatches_model_with_weight_layout(
     monkeypatch.setattr(entry, "run", capture)
     with pytest.raises(Selected):
         flag_gems.router_gemm(x, weight)
+
+
+@pytest.mark.parametrize("variant", ["hygon_small_splitk", "hygon_compact"])
+def test_shared_gemm_kernel_keeps_separate_operator_caches(variant):
+    tuners = [
+        find_flagtune_benchmark_target(
+            getattr(flag_gems, op), f"flaggems/{op}", variant
+        )[1]
+        for op in ("bmm", "baddbmm", "addmm")
+    ]
+    assert len({t.config_table_name for t in tuners}) == 3
+    assert len({t.benchmark_table_name for t in tuners}) == 3
