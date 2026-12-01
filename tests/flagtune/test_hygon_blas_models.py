@@ -31,3 +31,41 @@ def test_training_and_inference_share_hygon_candidate_space(op):
             c.all_kwargs() for c in infer
         ]
         assert all(variant.param_space.validate(c.all_kwargs()) for c in train)
+
+
+@pytest.mark.parametrize(
+    ("m", "n", "k", "transposed", "variant"),
+    [
+        (1, 256, 7168, True, "hygon_vector"),
+        (8, 128, 4096, False, "hygon_shared_vector"),
+        (8, 256, 7168, False, "hygon_narrow_matrix"),
+        (8, 256, 7168, True, "hygon_narrow_matrix"),
+    ],
+)
+def test_router_gemm_dispatches_model_with_weight_layout(
+    monkeypatch, m, n, k, transposed, variant
+):
+    pytest.importorskip("triton.flagtune")
+    import torch
+
+    monkeypatch.setenv("USE_FLAGTUNE_COST_MODEL", "1")
+    monkeypatch.setenv("USE_FLAGTUNE", "1")
+    entry, tuner = find_flagtune_benchmark_target(
+        flag_gems.router_gemm, "flaggems/router_gemm", variant
+    )
+    x = torch.empty((m, k), dtype=torch.bfloat16, device=flag_gems.device)
+    weight = x.new_empty((k, n)).T if transposed else x.new_empty((n, k))
+
+    class Selected(Exception):
+        pass
+
+    def capture(*args, **kwargs):
+        assert args[0] is x and args[1] is weight
+        if variant == "hygon_narrow_matrix":
+            assert "TRANSPOSED_W" in tuner.keys
+            assert kwargs["TRANSPOSED_W"] is transposed
+        raise Selected
+
+    monkeypatch.setattr(entry, "run", capture)
+    with pytest.raises(Selected):
+        flag_gems.router_gemm(x, weight)

@@ -183,8 +183,10 @@ def router_gemm_kernel(
 @libtuner(
     configs=runtime.get_tuned_config("router_gemm_hygon_vector"),
     key=["M", "N", "K", "XM", "XK", "WN", "WK"],
-    warmup=2,
-    rep=8,
+    flagtune_expand_op_name="router_gemm_hygon_vector",
+    flagtune_variant="hygon_vector",
+    disable_aabs=True,
+    **_TUNE_OPTIONS,
 )
 @triton.jit
 def router_gemm_vector_kernel(
@@ -224,8 +226,10 @@ def router_gemm_vector_kernel(
 @libtuner(
     configs=runtime.get_tuned_config("router_gemm_hygon_shared_vector"),
     key=["M", "N", "K"],
-    warmup=2,
-    rep=8,
+    flagtune_expand_op_name="router_gemm_hygon_shared_vector",
+    flagtune_variant="hygon_shared_vector",
+    disable_aabs=True,
+    **_TUNE_OPTIONS,
 )
 @triton.jit
 def router_gemm_shared_vector_kernel(
@@ -413,12 +417,12 @@ def _launch_split_reduction(partials, out, splits):
     prune_configs_by={"early_config_prune": _prune_aligned_configs},
     **_SPLIT_TUNE_OPTIONS,
 )
-@triton.jit(do_not_specialize=["M", "OUT"])
+@triton.jit(do_not_specialize=["OUT"])
 def _bf16_split_kernel(
     X,
     W,
     P,
-    M,
+    M: tl.constexpr,
     N: tl.constexpr,
     K: tl.constexpr,
     BM: tl.constexpr,
@@ -493,12 +497,13 @@ def _narrow_router_vector(
     )
 
 
-@triton.jit(do_not_specialize=["X", "W", "P", "M"])
+# M must distinguish the cached tile selected for each row count.
+@triton.jit(do_not_specialize=["X", "W", "P"])
 def _narrow_router_matrix(
     X,
     W,
     P,
-    M,
+    M: tl.constexpr,
     N: tl.constexpr,
     K: tl.constexpr,
     INPUT_TYPE: tl.constexpr,
@@ -539,7 +544,7 @@ def _narrow_router_reduce(P, OUT, MN, SK: tl.constexpr):
 _NARROW_MATRIX_TUNER = libentry()(
     libtuner(
         configs=runtime.get_tuned_config("router_gemm_hygon_narrow_matrix"),
-        key=["M", "N", "K", "INPUT_TYPE", "SK", "GROUP"],
+        key=["M", "N", "K", "INPUT_TYPE", "SK", "GROUP", "TRANSPOSED_W"],
         flagtune_expand_op_name="router_gemm_hygon_narrow_matrix",
         flagtune_variant="hygon_narrow_matrix",
         disable_aabs=True,
@@ -624,8 +629,7 @@ def _launch_narrow_router(x, weight, out, m, n, k, transposed):
     # avoids HCU tensor specialization on both launches.
     args = (x_ptr, w_ptr, partials.data_ptr(), m, n, k, input_type)
     if (
-        packed_config is None
-        and runtime.resolve_tuning_mode(
+        runtime.resolve_tuning_mode(
             "router_gemm",
             supports_cost_model=_supports_flagtune_cost_model(_NARROW_MATRIX_TUNER.fn),
         )
@@ -644,8 +648,9 @@ def _launch_narrow_router(x, weight, out, m, n, k, transposed):
             input_type,
             SK=splits,
             GROUP=group,
-            matrix_instr_nonkdim=16,
-            kpack=2,
+            TRANSPOSED_W=transposed,
+            matrix_instr_nonkdim=instr,
+            kpack=pack,
         )
     else:
         grid = (triton.cdiv(m, bm) * triton.cdiv(n, bn), splits)

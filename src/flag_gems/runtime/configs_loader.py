@@ -70,6 +70,8 @@ _HYGON_BLAS_META_FIELDS = {
         "matrix_instr_nonkdim": "MATRIX_INSTR_NONKDIM",
         "kpack": "KPACK",
     },
+    "router_gemm_hygon_vector": {"BN": "BN", "BK": "BK"},
+    "router_gemm_hygon_shared_vector": {"BM": "BM", "BN": "BN", "BK": "BK"},
     "router_gemm_hygon_narrow_matrix": {"BM": "BM", "BN": "BN", "BK": "BK"},
 }
 

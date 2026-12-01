@@ -169,3 +169,36 @@ router_gemm_hygon_narrow_matrix:
     bk: [128, 256]
     warps: [4]
     stages: [1, 2]
+  - param_map:
+      META: {BM: bm, BN: bn, BK: bk}
+      num_warps: warps
+      num_stages: stages
+    bm: [128]
+    bn: [256]
+    bk: [64]
+    warps: [8]
+    stages: [1]
+
+router_gemm_hygon_vector:
+  - include_default_configs: true
+    param_map:
+      META: {BN: bn, BK: bk}
+      num_warps: warps
+      num_stages: stages
+    bn: [1, 2, 4, 8]
+    bk: [256, 512, 1024]
+    warps: [2, 4]
+    stages: [2]
+
+router_gemm_hygon_shared_vector:
+  - include_default_configs: true
+    param_map:
+      META: {BM: bm, BN: bn, BK: bk}
+      num_warps: warps
+      num_stages: stages
+    # Each program accumulates at most two output rows.
+    bm: [1, 2]
+    bn: [2, 4, 8]
+    bk: [256, 512, 1024]
+    warps: [2, 4]
+    stages: [2]

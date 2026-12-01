@@ -57,6 +57,8 @@ _RUNTIME_OPS = {
             "hygon_split": "router_gemm_hygon_split",
             "hygon_split_generic": "router_gemm_hygon_split",
             "hygon_aligned_split": "router_gemm_hygon_aligned_split",
+            "hygon_vector": "router_gemm_hygon_vector",
+            "hygon_shared_vector": "router_gemm_hygon_shared_vector",
             "hygon_narrow_matrix": "router_gemm_hygon_narrow_matrix",
         }
     },

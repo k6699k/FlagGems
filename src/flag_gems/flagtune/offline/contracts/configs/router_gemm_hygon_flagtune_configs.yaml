@@ -17,7 +17,7 @@ pretune:
   dispatch:
     policy: first_match
     explicit_variant_selection: true
-    order: [hygon_matrix, hygon_split, hygon_split_generic, hygon_aligned_split, hygon_narrow_matrix]
+    order: [hygon_matrix, hygon_split, hygon_split_generic, hygon_aligned_split, hygon_narrow_matrix, hygon_vector, hygon_shared_vector]
   benchmark:
     tensors:
       a: {factory: randn, shape: [M, K], dtype: runtime, layout: A_layout}
@@ -155,12 +155,13 @@ variants:
       K: {min: 1}
       SK: {default: 1}
       GROUP: {default: 1}
+      TRANSPOSED_W: {default: false}
     when: {op: gt, args: [K, 0]}
     params:
-      BM: {values: [16, 32, 64]}
-      BN: {values: [16, 32, 64]}
-      BK: {values: [128, 256]}
-      num_warps: {values: [2, 4]}
+      BM: {values: [16, 32, 64, 128]}
+      BN: {values: [16, 32, 64, 256]}
+      BK: {values: [64, 128, 256]}
+      num_warps: {values: [2, 4, 8]}
       num_stages: {values: [1, 2, 3]}
     features:
       - {name: M, op: ident, args: [M]}
@@ -168,6 +169,59 @@ variants:
       - {name: K, op: ident, args: [K]}
       - {name: SK, op: ident, args: [SK]}
       - {name: GROUP, op: ident, args: [GROUP]}
+      - {name: TRANSPOSED_W, op: ident, args: [TRANSPOSED_W]}
+      - {name: BM, op: ident, args: [BM]}
+      - {name: BN, op: ident, args: [BN]}
+      - {name: BK, op: ident, args: [BK]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: num_stages, op: ident, args: [num_stages]}
+      - {name: k_iterations, op: cdiv, args: [K, BK]}
+
+  hygon_vector:
+    inputs:
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+      XM: {default: 1}
+      XK: {default: 1}
+      WN: {default: 1}
+      WK: {default: 1}
+    when: {op: gt, args: [K, 0]}
+    params:
+      BN: {values: [1, 2, 4, 8]}
+      BK: {values: [256, 512, 1024, 2048]}
+      num_warps: {values: [2, 4]}
+      num_stages: {values: [2]}
+    features:
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
+      - {name: XM, op: ident, args: [XM]}
+      - {name: XK, op: ident, args: [XK]}
+      - {name: WN, op: ident, args: [WN]}
+      - {name: WK, op: ident, args: [WK]}
+      - {name: BN, op: ident, args: [BN]}
+      - {name: BK, op: ident, args: [BK]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: num_stages, op: ident, args: [num_stages]}
+      - {name: k_iterations, op: cdiv, args: [K, BK]}
+
+  hygon_shared_vector:
+    inputs:
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+    when: {op: gt, args: [K, 0]}
+    params:
+      BM: {values: [1, 2]}
+      BN: {values: [2, 4, 8]}
+      BK: {values: [256, 512, 1024, 2048]}
+      num_warps: {values: [2, 4]}
+      num_stages: {values: [2]}
+    features:
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
       - {name: BM, op: ident, args: [BM]}
       - {name: BN, op: ident, args: [BN]}
       - {name: BK, op: ident, args: [BK]}
