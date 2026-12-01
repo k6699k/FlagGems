@@ -23,12 +23,17 @@ from torch.autograd.function import once_differentiable
 
 from flag_gems.ops.sum import sum_dim
 from flag_gems.runtime import torch_device_fn
-from flag_gems.utils.libentry import LibTunerRunMode
 
 from ..bmm.bmm import check_out_autograd, copy_tensor
 from ..bmm.gemm import launch_compact_gemm
 from ..bmm.splitk import launch_small_splitk, small_splitk_count
-from .kernels import _TUNERS, _bias_kernel, _pack_b, _small_contiguous_baddbmm
+from .kernels import (
+    _bias_kernel,
+    _pack_b,
+    _small_contiguous_baddbmm,
+    matmul_tuner,
+    packed_tuner,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -100,11 +105,7 @@ def _launch(bias, a, b, beta, alpha, out, bias_strides):
                 a, b, out, bias, alpha, beta, splits=splits, bias_strides=bias_strides
             )
             return out
-        if (
-            alpha == beta == 1
-            and _TUNERS["matmul"].fn._run_mode == LibTunerRunMode.NORMAL
-            and launch_compact_gemm(a, b, out, bias)
-        ):
+        if alpha == beta == 1 and launch_compact_gemm(a, b, out, bias):
             return out
         algorithm = _algorithm(batch, m, n, k, a.dtype)
         if algorithm == "packed":
@@ -113,7 +114,8 @@ def _launch(bias, a, b, beta, alpha, out, bias_strides):
                 b, packed, n, k, *b.stride(), num_warps=4
             )
             b = packed.transpose(1, 2)
-        _TUNERS[algorithm][
+        tuner = packed_tuner if algorithm == "packed" else matmul_tuner
+        tuner[
             lambda meta: (
                 triton.cdiv(m, meta["BLOCK_M"]) * triton.cdiv(n, meta["BLOCK_N"]),
                 batch,

@@ -73,7 +73,7 @@ _FIELD_KEYS = {
 }
 _TENSOR_KEYS = {"factory", "shape", "dtype", "layout"}
 _FACTORIES = {"randn", "zeros", "ones", "empty"}
-_TENSOR_LAYOUTS = {"contiguous", "transposed_2d"}
+_TENSOR_LAYOUTS = {"contiguous", "transposed_2d", "transposed_last2"}
 _PUBLIC_OPERATOR_OVERRIDES: dict[str, str] = {}
 
 

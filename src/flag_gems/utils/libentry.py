@@ -225,6 +225,18 @@ def _torch_tensor_type():
     return _TORCH_TENSOR_TYPE
 
 
+@contextmanager
+def capture_benchmark_launch(tuner):
+    """Keep temporary launch tensors alive for the offline worker's replay."""
+    previous = getattr(tuner, "_benchmark_capture", None)
+    captured = []
+    tuner._benchmark_capture = captured
+    try:
+        yield captured
+    finally:
+        tuner._benchmark_capture = previous
+
+
 def _hold_benchmark_value(value: Any) -> Any:
     """Hold tensor kernel arguments weakly for a later ``benchmark_config`` call.
 
@@ -1127,6 +1139,9 @@ class LibTuner(triton.runtime.Autotuner):
         exhaustive_collection = run_mode is LibTunerRunMode.EXHAUSTIVE_COLLECTION
         if hasattr(self, "seen_tuned_metas"):
             self.seen_tuned_metas = {}  # flagtree aabs: deduplicate tuned meta
+        capture = getattr(self, "_benchmark_capture", None)
+        if capture is not None:
+            capture[:] = [args, kwargs]
         self._last_benchmark_args = _hold_benchmark_value(tuple(args))
         self._last_benchmark_meta = _hold_benchmark_value(dict(kwargs))
         used_cached_result = True
@@ -2092,7 +2107,7 @@ class LibEntry(triton.KernelInterface):
 
 def find_flagtune_benchmark_target(
     public_operator: Callable[..., Any], op_id: str, variant: str
-) -> Tuple["LibEntry", LibTuner]:
+) -> Tuple[Optional["LibEntry"], LibTuner]:
     """Resolve one benchmarkable LibTuner from public operator metadata.
 
     Args:
@@ -2102,7 +2117,7 @@ def find_flagtune_benchmark_target(
         variant: Exact implementation/model variant expected on the tuner.
 
     Returns:
-        The unique outer :class:`LibEntry` and nested :class:`LibTuner` pair.
+        The unique (entry, tuner) pair. A standalone pipeline has no outer entry.
 
     Raises:
         RuntimeError: If no target or multiple distinct tuners match. This makes
@@ -2113,7 +2128,12 @@ def find_flagtune_benchmark_target(
         public callable already selected by FlagGems runtime dispatch.
     """
     module = importlib.import_module(public_operator.__module__)
-    candidates: Dict[int, Tuple[LibEntry, LibTuner]] = {}
+    candidates: Dict[int, Tuple[Optional[LibEntry], LibTuner]] = {}
+    factory = getattr(public_operator, "_flagtune_pipeline_tuner", None)
+    if factory is not None:
+        tuner = factory()
+        if tuner._flagtune_op_id == op_id and tuner._flagtune_variant == variant:
+            candidates[id(tuner)] = (None, tuner)
     for outer in vars(module).values():
         if not isinstance(outer, LibEntry):
             continue
@@ -2136,7 +2156,7 @@ def find_flagtune_benchmark_target(
     return next(iter(candidates.values()))
 
 
-def clear_libentry_dispatch_cache(entry: "LibEntry") -> None:
+def clear_libentry_dispatch_cache(entry: Optional["LibEntry"]) -> None:
     """Clear one LibEntry's device and CPU dispatch caches before benchmarking.
 
     Args:
@@ -2158,6 +2178,8 @@ def clear_libentry_dispatch_cache(entry: "LibEntry") -> None:
         only for controlled offline benchmarking, not concurrent production
         dispatch.
     """
+    if entry is None:  # Whole-pipeline tuners have no LibEntry launch cache.
+        return
     for cache in entry.kernel_cache:
         cache.clear()
     entry._cpu_cache.clear()

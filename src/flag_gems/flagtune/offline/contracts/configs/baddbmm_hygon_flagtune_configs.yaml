@@ -1,0 +1,147 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+schema_version: 3
+op_id: flaggems/baddbmm
+
+pretune:
+  shape:
+    fields:
+      BATCH: {type: int, min: 1, aliases: [B]}
+      M: {type: int, min: 1}
+      N: {type: int, min: 1}
+      K: {type: int, min: 1}
+      A_layout: {type: str, default: {literal: contiguous}, choices: [contiguous, transposed_last2]}
+      B_layout: {type: str, default: {literal: contiguous}, choices: [contiguous, transposed_last2]}
+      Count: {type: int, required: false, min: 0, role: count}
+    identity: [BATCH, M, N, K, A_layout, B_layout]
+  dispatch:
+    policy: first_match
+    explicit_variant_selection: true
+    order: [hygon_gemm, hygon_packed]
+  benchmark:
+    tensors:
+      bias: {factory: randn, shape: [BATCH, M, N], dtype: runtime}
+      a: {factory: randn, shape: [BATCH, M, K], dtype: runtime, layout: A_layout}
+      b: {factory: randn, shape: [BATCH, K, N], dtype: runtime, layout: B_layout}
+    invoke: {kind: flag_gems_public, args: [bias, a, b]}
+
+# Supply shapes for the selected public execution path when collecting a variant.
+# The runtime Expand YAML and early_config_prune determine legal combinations.
+variants:
+
+  hygon_gemm:
+    inputs:
+      BATCH: {min: 1}
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+      AB: {default: 0}
+      AM: {default: 0}
+      AK: {default: 0}
+      BB: {default: 0}
+      BK: {default: 0}
+      BN: {default: 0}
+      CB: {default: 0}
+      CM: {default: 0}
+      CN: {default: 0}
+      OB: {default: 0}
+      OM: {default: 0}
+      "ON": {default: 0}
+      ALPHA: {default: 1}
+      BETA: {default: 1}
+    when: {op: gt, args: [K, 0]}
+    params:
+      BLOCK_M: {values: [32, 64, 128, 256]}
+      BLOCK_N: {values: [64, 128, 256]}
+      BLOCK_K: {values: [32, 64, 128]}
+      GROUP_M: {values: [1, 4]}
+      UNROLL: {values: [1, 2, 4]}
+      STAGE_SHARED: {values: [false, true]}
+      num_warps: {values: [4, 8]}
+      num_stages: {values: [1, 2]}
+    features:
+      - {name: BATCH, op: ident, args: [BATCH]}
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
+      - {name: AB, op: ident, args: [AB]}
+      - {name: AM, op: ident, args: [AM]}
+      - {name: AK, op: ident, args: [AK]}
+      - {name: BB, op: ident, args: [BB]}
+      - {name: BK, op: ident, args: [BK]}
+      - {name: BN, op: ident, args: [BN]}
+      - {name: CB, op: ident, args: [CB]}
+      - {name: CM, op: ident, args: [CM]}
+      - {name: CN, op: ident, args: [CN]}
+      - {name: OB, op: ident, args: [OB]}
+      - {name: OM, op: ident, args: [OM]}
+      - {name: "ON", op: ident, args: ["ON"]}
+      - {name: ALPHA, op: ident, args: [ALPHA]}
+      - {name: BETA, op: ident, args: [BETA]}
+      - {name: BLOCK_M, op: ident, args: [BLOCK_M]}
+      - {name: BLOCK_N, op: ident, args: [BLOCK_N]}
+      - {name: BLOCK_K, op: ident, args: [BLOCK_K]}
+      - {name: GROUP_M, op: ident, args: [GROUP_M]}
+      - {name: UNROLL, op: ident, args: [UNROLL]}
+      - {name: STAGE_SHARED, op: ident, args: [STAGE_SHARED]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: num_stages, op: ident, args: [num_stages]}
+      - {name: k_iterations, op: cdiv, args: [K, BLOCK_K]}
+
+  hygon_packed:
+    inputs:
+      BATCH: {min: 1}
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+      AB: {default: 0}
+      AM: {default: 0}
+      AK: {default: 0}
+      BB: {default: 0}
+      BK: {default: 0}
+      BN: {default: 0}
+      CB: {default: 0}
+      CM: {default: 0}
+      CN: {default: 0}
+      OB: {default: 0}
+      OM: {default: 0}
+      "ON": {default: 0}
+      ALPHA: {default: 1}
+      BETA: {default: 1}
+    when: {op: eq, args: [BATCH, 1]}
+    params:
+      BLOCK_M: {values: [128, 256]}
+      BLOCK_N: {values: [128, 256]}
+      BLOCK_K: {values: [32, 64]}
+      GROUP_M: {values: [1, 4, 8]}
+      SPLIT_ROWS: {values: [false, true]}
+      num_warps: {values: [4, 8]}
+      num_stages: {values: [1]}
+    features:
+      - {name: BATCH, op: ident, args: [BATCH]}
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
+      - {name: AB, op: ident, args: [AB]}
+      - {name: AM, op: ident, args: [AM]}
+      - {name: AK, op: ident, args: [AK]}
+      - {name: BB, op: ident, args: [BB]}
+      - {name: BK, op: ident, args: [BK]}
+      - {name: BN, op: ident, args: [BN]}
+      - {name: CB, op: ident, args: [CB]}
+      - {name: CM, op: ident, args: [CM]}
+      - {name: CN, op: ident, args: [CN]}
+      - {name: OB, op: ident, args: [OB]}
+      - {name: OM, op: ident, args: [OM]}
+      - {name: "ON", op: ident, args: ["ON"]}
+      - {name: ALPHA, op: ident, args: [ALPHA]}
+      - {name: BETA, op: ident, args: [BETA]}
+      - {name: BLOCK_M, op: ident, args: [BLOCK_M]}
+      - {name: BLOCK_N, op: ident, args: [BLOCK_N]}
+      - {name: BLOCK_K, op: ident, args: [BLOCK_K]}
+      - {name: GROUP_M, op: ident, args: [GROUP_M]}
+      - {name: SPLIT_ROWS, op: ident, args: [SPLIT_ROWS]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: num_stages, op: ident, args: [num_stages]}
+      - {name: k_iterations, op: cdiv, args: [K, BLOCK_K]}

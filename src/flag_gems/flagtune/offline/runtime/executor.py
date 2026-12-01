@@ -615,7 +615,7 @@ class BenchmarkWorker:
                     int(evaluate_compiled(dim, values, {})) for dim in tensor.shape
                 )
             layout = evaluate_compiled(tensor.layout, values, {})
-            if layout not in {"contiguous", "transposed_2d"}:
+            if layout not in {"contiguous", "transposed_2d", "transposed_last2"}:
                 raise BenchmarkExecutionError(
                     f"unsupported tensor layout {layout!r} for {tensor.name!r}"
                 )
@@ -623,17 +623,20 @@ class BenchmarkWorker:
                 raise BenchmarkExecutionError(
                     f"transposed_2d tensor {tensor.name!r} requires a two-dimensional shape"
                 )
+            transpose = layout in {"transposed_2d", "transposed_last2"}
+            if transpose and len(shape) < 2:
+                raise BenchmarkExecutionError(
+                    f"{layout} requires at least two dimensions"
+                )
             allocation_shape = (
-                tuple(reversed(shape)) if layout == "transposed_2d" else shape
+                (*shape[:-2], shape[-1], shape[-2]) if transpose else shape
             )
             value = self.device_runtime.make_tensor(
                 tensor.factory,
                 allocation_shape,
                 dtype=dtype_by_tensor[tensor.name],
             )
-            tensors[tensor.name] = (
-                value.transpose(0, 1) if layout == "transposed_2d" else value
-            )
+            tensors[tensor.name] = value.transpose(-2, -1) if transpose else value
         return tensors
 
     def _resolve_runtime_route(
@@ -942,12 +945,20 @@ class BenchmarkWorker:
             )
         )
 
-        from flag_gems.utils.libentry import clear_libentry_dispatch_cache
+        from flag_gems.utils.libentry import (
+            capture_benchmark_launch,
+            clear_libentry_dispatch_cache,
+        )
 
         clear_libentry_dispatch_cache(kernel)
         tuner._set_configs_and_strategy([configs[labels[0]]], base_strategy)
         try:
-            self._invoke(tensors, variant)
+            with capture_benchmark_launch(tuner) as launch_owner:
+                self._invoke(tensors, variant)
+            if not launch_owner:
+                raise BenchmarkExecutionError(
+                    f"public operator bypassed variant {variant!r}"
+                )
             self.device_runtime.synchronize()
         finally:
             tuner._set_configs_and_strategy(base_configs, base_strategy)
@@ -1056,6 +1067,7 @@ class BenchmarkWorker:
         torch_dtypes = [self.device_runtime.dtype(name) for name in recipe_dtypes]
         from flag_gems.utils.libentry import (
             LibTunerRunMode,
+            capture_benchmark_launch,
             clear_libentry_dispatch_cache,
             revive_benchmark_arguments,
         )
@@ -1197,7 +1209,10 @@ class BenchmarkWorker:
 
             tuner.do_bench = configured_do_bench
             try:
-                with tuner.use_run_mode(selected_run_mode):
+                with (
+                    tuner.use_run_mode(selected_run_mode),
+                    capture_benchmark_launch(tuner) as launch_owner,
+                ):
                     output = self._invoke(tensors, variant)
             finally:
                 tuner.do_bench = protocol_benchmark
@@ -1252,14 +1267,15 @@ class BenchmarkWorker:
             latency_source = "libtuner_selected_config_fresh"
             reported_latency_trials = latency_trials
         timed_config_count = len(timings) if isinstance(timings, Mapping) else None
-        # LibTuner holds tensor arguments weakly to avoid pinning caller storage
-        # (issue #9315); resolve them while this call still owns the tensors.
-        captured_args = revive_benchmark_arguments(
-            getattr(tuner, "_last_benchmark_args", ())
-        )
-        captured_meta = revive_benchmark_arguments(
-            getattr(tuner, "_last_benchmark_meta", {})
-        )
+        if launch_owner:
+            captured_args, captured_meta = launch_owner
+        else:
+            captured_args = revive_benchmark_arguments(
+                getattr(tuner, "_last_benchmark_args", ())
+            )
+            captured_meta = revive_benchmark_arguments(
+                getattr(tuner, "_last_benchmark_meta", {})
+            )
         if route_meta["stage"] == "partial":
             partial_value = None
             for name, value in zip(getattr(tuner, "arg_names", ()), captured_args):

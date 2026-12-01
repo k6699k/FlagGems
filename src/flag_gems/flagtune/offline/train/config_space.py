@@ -46,6 +46,20 @@ _MM_RUNTIME_OPS = {
 
 _RUNTIME_OPS = {
     "flaggems/mm": _MM_RUNTIME_OPS,
+    "flaggems/addmm": {"hygon": {"hygon_gemm": "addmm_hygon"}},
+    "flaggems/bmm": {"hygon": {"hygon_pipeline": "bmm_hygon"}},
+    "flaggems/baddbmm": {
+        "hygon": {"hygon_gemm": "baddbmm_hygon", "hygon_packed": "baddbmm_packed"}
+    },
+    "flaggems/router_gemm": {
+        "hygon": {
+            "hygon_matrix": "router_gemm_hygon_matrix",
+            "hygon_split": "router_gemm_hygon_split",
+            "hygon_split_generic": "router_gemm_hygon_split",
+            "hygon_aligned_split": "router_gemm_hygon_aligned_split",
+            "hygon_narrow_matrix": "router_gemm_hygon_narrow_matrix",
+        }
+    },
     "flaggems/mul": {
         "scalar": "mul",
         "broadcast_2d": "mul_broadcast_2d",
@@ -90,6 +104,8 @@ def runtime_configs_for_variant(
     platform_text = str(platform or runtime.device.vendor_name).lower()
     if "metax" in platform_text or "maca" in platform_text:
         platform_name = "metax"
+    elif platform_text.startswith("hygon-"):
+        platform_name = "hygon"
     elif (
         "nvidia" in platform_text
         or "hopper" in platform_text

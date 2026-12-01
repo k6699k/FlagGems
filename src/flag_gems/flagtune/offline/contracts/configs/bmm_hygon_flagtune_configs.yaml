@@ -1,0 +1,83 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+schema_version: 3
+op_id: flaggems/bmm
+
+pretune:
+  shape:
+    fields:
+      BATCH: {type: int, min: 1, aliases: [B]}
+      M: {type: int, min: 1}
+      N: {type: int, min: 1}
+      K: {type: int, min: 1}
+      A_layout: {type: str, default: {literal: contiguous}, choices: [contiguous, transposed_last2]}
+      B_layout: {type: str, default: {literal: contiguous}, choices: [contiguous, transposed_last2]}
+      Count: {type: int, required: false, min: 0, role: count}
+    identity: [BATCH, M, N, K, A_layout, B_layout]
+  dispatch:
+    policy: first_match
+    explicit_variant_selection: true
+    order: [hygon_pipeline]
+  benchmark:
+    tensors:
+      a: {factory: randn, shape: [BATCH, M, K], dtype: runtime, layout: A_layout}
+      b: {factory: randn, shape: [BATCH, K, N], dtype: runtime, layout: B_layout}
+    invoke: {kind: flag_gems_public, args: [a, b]}
+
+# Supply shapes for the selected public execution path when collecting a variant.
+# The runtime Expand YAML and early_config_prune determine legal combinations.
+variants:
+
+  hygon_pipeline:
+    inputs:
+      BATCH: {min: 1}
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+      AB: {default: 0}
+      AM: {default: 0}
+      AK: {default: 0}
+      BB: {default: 0}
+      BK: {default: 0}
+      BN: {default: 0}
+      OB: {default: 0}
+      OM: {default: 0}
+      "ON": {default: 0}
+      PACKED: {default: 0}
+    when: {op: gt, args: [K, 0]}
+    params:
+      FAMILY: {values: [0, 1, 3, 4]}
+      TM: {values: [16, 32, 64, 128, 256]}
+      TN: {values: [16, 32, 64, 128]}
+      TK: {values: [16, 32, 64, 128]}
+      GROUP: {values: [1, 8]}
+      SPLITS: {values: [1, 2, 4, 8, 16]}
+      PACK: {values: [32, 64]}
+      num_warps: {values: [4, 8]}
+      num_stages: {values: [1, 2]}
+    features:
+      - {name: BATCH, op: ident, args: [BATCH]}
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
+      - {name: AB, op: ident, args: [AB]}
+      - {name: AM, op: ident, args: [AM]}
+      - {name: AK, op: ident, args: [AK]}
+      - {name: BB, op: ident, args: [BB]}
+      - {name: BK, op: ident, args: [BK]}
+      - {name: BN, op: ident, args: [BN]}
+      - {name: OB, op: ident, args: [OB]}
+      - {name: OM, op: ident, args: [OM]}
+      - {name: "ON", op: ident, args: ["ON"]}
+      - {name: PACKED, op: ident, args: [PACKED]}
+      - {name: FAMILY, op: ident, args: [FAMILY]}
+      - {name: TM, op: ident, args: [TM]}
+      - {name: TN, op: ident, args: [TN]}
+      - {name: TK, op: ident, args: [TK]}
+      - {name: GROUP, op: ident, args: [GROUP]}
+      - {name: SPLITS, op: ident, args: [SPLITS]}
+      - {name: PACK, op: ident, args: [PACK]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: num_stages, op: ident, args: [num_stages]}
+      - {name: k_iterations, op: cdiv, args: [K, TK]}

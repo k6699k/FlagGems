@@ -44,7 +44,7 @@ class vendors(Enum):
 
 
 DEFAULT_STRATEGIES = {
-    "addmm_hygon": ["default"] * 3,
+    "addmm_hygon": ["default"] * 7,
     "bmm_hygon": ["default"] * 15,
     "baddbmm_hygon": ["default"] * 18,
     "baddbmm_packed": ["default"] * 18,
@@ -210,7 +210,7 @@ DEFAULT_STRATEGIES = {
 }
 
 OP_KEY_ORDERS = {
-    "addmm_hygon": ["M", "N", "K"],
+    "addmm_hygon": ["M", "N", "K", "stride_bk", "stride_bn", "stride_im", "stride_in"],
     "bmm_hygon": [
         "BATCH",
         "M",
@@ -389,7 +389,7 @@ OP_KEY_ORDERS = {
         "stride_on",
     ],
     "router_gemm_hygon_split": ["M", "N", "K"],
-    "router_gemm_hygon_aligned_split": ["m", "N", "K"],
+    "router_gemm_hygon_aligned_split": ["M", "N", "K"],
     "router_gemm_hygon_narrow_matrix": ["M", "N", "K", "INPUT_TYPE", "SK", "GROUP"],
     "addmm": ["M", "N", "K"],
     "addmm_sqmma": ["M", "N", "K"],

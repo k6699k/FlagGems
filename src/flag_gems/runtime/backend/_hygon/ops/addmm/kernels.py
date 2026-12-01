@@ -91,13 +91,15 @@ def _prune_addmm_configs(configs, named_args, **kwargs):
     ],
     policy="flagtune",
     flagtune_expand_op_name="addmm_hygon",
-    key=["M", "N", "K"],
+    key=["M", "N", "K", "stride_bk", "stride_bn", "stride_im", "stride_in"],
     prune_configs_by={"early_config_prune": _prune_addmm_configs},
-    strategy=["default", "default", "default"],
+    strategy="default",
     warmup=2,
     rep=8,
     use_cuda_graph=True,
     flagtune_op_name="addmm",
+    flagtune_op_id="flaggems/addmm",
+    flagtune_variant="hygon_gemm",
 )
 @triton.heuristics(
     {

@@ -1,0 +1,63 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+schema_version: 3
+op_id: flaggems/addmm
+
+pretune:
+  shape:
+    fields:
+      M: {type: int, min: 1}
+      N: {type: int, min: 1}
+      K: {type: int, min: 1}
+      A_layout: {type: str, default: {literal: contiguous}, choices: [contiguous, transposed_2d]}
+      B_layout: {type: str, default: {literal: contiguous}, choices: [contiguous, transposed_2d]}
+      Count: {type: int, required: false, min: 0, role: count}
+    identity: [M, N, K, A_layout, B_layout]
+  dispatch:
+    policy: first_match
+    explicit_variant_selection: true
+    order: [hygon_gemm]
+  benchmark:
+    tensors:
+      bias: {factory: randn, shape: [M, N], dtype: runtime}
+      a: {factory: randn, shape: [M, K], dtype: runtime, layout: A_layout}
+      b: {factory: randn, shape: [K, N], dtype: runtime, layout: B_layout}
+    invoke: {kind: flag_gems_public, args: [bias, a, b]}
+
+# Supply shapes for the selected public execution path when collecting a variant.
+# The runtime Expand YAML and early_config_prune determine legal combinations.
+variants:
+
+  hygon_gemm:
+    inputs:
+      M: {min: 1}
+      N: {min: 1}
+      K: {min: 1}
+      stride_bk: {default: 0}
+      stride_bn: {default: 0}
+      stride_im: {default: 0}
+      stride_in: {default: 0}
+    when: {op: gt, args: [K, 0]}
+    params:
+      BLOCK_SIZE_M: {values: [32, 64, 128, 256]}
+      BLOCK_SIZE_N: {values: [32, 64, 128, 256]}
+      BLOCK_SIZE_K: {values: [16, 32, 64, 128]}
+      GROUP_SIZE_M: {values: [1, 2, 4, 8, 16]}
+      num_stages: {values: [1, 2, 3, 4]}
+      num_warps: {values: [2, 4, 8]}
+    features:
+      - {name: M, op: ident, args: [M]}
+      - {name: N, op: ident, args: [N]}
+      - {name: K, op: ident, args: [K]}
+      - {name: stride_bk, op: ident, args: [stride_bk]}
+      - {name: stride_bn, op: ident, args: [stride_bn]}
+      - {name: stride_im, op: ident, args: [stride_im]}
+      - {name: stride_in, op: ident, args: [stride_in]}
+      - {name: BLOCK_SIZE_M, op: ident, args: [BLOCK_SIZE_M]}
+      - {name: BLOCK_SIZE_N, op: ident, args: [BLOCK_SIZE_N]}
+      - {name: BLOCK_SIZE_K, op: ident, args: [BLOCK_SIZE_K]}
+      - {name: GROUP_SIZE_M, op: ident, args: [GROUP_SIZE_M]}
+      - {name: num_stages, op: ident, args: [num_stages]}
+      - {name: num_warps, op: ident, args: [num_warps]}
+      - {name: k_iterations, op: cdiv, args: [K, BLOCK_SIZE_K]}

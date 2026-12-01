@@ -29,11 +29,22 @@ from flag_gems import runtime
 from flag_gems.runtime import torch_device_fn
 from flag_gems.utils import libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
+from flag_gems.utils.libentry import _supports_flagtune_cost_model
 
 __all__ = ["router_gemm"]
 
 
-_TUNE_OPTIONS = dict(policy="flagtune", flagtune_op_name="router_gemm", warmup=2, rep=8)
+def _router_dtypes(args):
+    return args["X"].dtype, args["W"].dtype, torch.float32
+
+
+_TUNE_OPTIONS = dict(
+    policy="flagtune",
+    flagtune_op_name="router_gemm",
+    flagtune_op_id="flaggems/router_gemm",
+    warmup=2,
+    rep=8,
+)
 
 
 def _benchmark_split_reduction(args, exception):
@@ -42,13 +53,16 @@ def _benchmark_split_reduction(args, exception):
 
 
 _SPLIT_TUNE_OPTIONS = dict(
-    _TUNE_OPTIONS, use_cuda_graph=True, post_hook=_benchmark_split_reduction
+    _TUNE_OPTIONS,
+    flagtune_dtype_resolver=_router_dtypes,
+    use_cuda_graph=True,
+    post_hook=_benchmark_split_reduction,
 )
 
 
 def _prune_aligned_configs(configs, named_args, **kwargs):
     args = {**named_args, **kwargs}
-    m, n, k = args["m"], args["N"], args["K"]
+    m, n, k = args["M"], args["N"], args["K"]
     row_limit = max(16, triton.next_power_of_2(m))
     return [
         config
@@ -63,6 +77,7 @@ def _prune_aligned_configs(configs, named_args, **kwargs):
 @libtuner(
     configs=runtime.get_tuned_config("router_gemm_hygon_matrix"),
     flagtune_expand_op_name="router_gemm_hygon_matrix",
+    flagtune_variant="hygon_matrix",
     key=[
         "M",
         "N",
@@ -311,6 +326,7 @@ def _router_split_k(
     configs=runtime.get_tuned_config("router_gemm_hygon_split"),
     key=["M", "N", "K"],
     flagtune_expand_op_name="router_gemm_hygon_split",
+    flagtune_variant="hygon_split",
     **_SPLIT_TUNE_OPTIONS,
 )
 @triton.jit(do_not_specialize=["P", "OUT"])
@@ -337,6 +353,7 @@ def router_gemm_partial_kernel(
     configs=runtime.get_tuned_config("router_gemm_hygon_split"),
     key=["M", "N", "K"],
     flagtune_expand_op_name="router_gemm_hygon_split",
+    flagtune_variant="hygon_split_generic",
     **_SPLIT_TUNE_OPTIONS,
 )
 @triton.jit(do_not_specialize=["X", "W", "P", "OUT"])
@@ -390,17 +407,18 @@ def _launch_split_reduction(partials, out, splits):
 @libentry()
 @libtuner(
     configs=runtime.get_tuned_config("router_gemm_hygon_aligned_split"),
-    key=["m", "N", "K"],
+    key=["M", "N", "K"],
     flagtune_expand_op_name="router_gemm_hygon_aligned_split",
+    flagtune_variant="hygon_aligned_split",
     prune_configs_by={"early_config_prune": _prune_aligned_configs},
     **_SPLIT_TUNE_OPTIONS,
 )
-@triton.jit(do_not_specialize=["m", "OUT"])
+@triton.jit(do_not_specialize=["M", "OUT"])
 def _bf16_split_kernel(
     X,
     W,
     P,
-    m,
+    M,
     N: tl.constexpr,
     K: tl.constexpr,
     BM: tl.constexpr,
@@ -410,7 +428,7 @@ def _bf16_split_kernel(
     GROUP_M: tl.constexpr,
     OUT,
 ):
-    _router_split_k(X, W, P, m, N, K, BM, BN, BK, SK, GROUP_M, True)
+    _router_split_k(X, W, P, M, N, K, BM, BN, BK, SK, GROUP_M, True)
 
 
 def _use_aligned_split(m, n, k):
@@ -523,6 +541,7 @@ _NARROW_MATRIX_TUNER = libentry()(
         configs=runtime.get_tuned_config("router_gemm_hygon_narrow_matrix"),
         key=["M", "N", "K", "INPUT_TYPE", "SK", "GROUP"],
         flagtune_expand_op_name="router_gemm_hygon_narrow_matrix",
+        flagtune_variant="hygon_narrow_matrix",
         disable_aabs=True,
         **_TUNE_OPTIONS,
     )(_narrow_router_matrix)
@@ -606,13 +625,27 @@ def _launch_narrow_router(x, weight, out, m, n, k, transposed):
     args = (x_ptr, w_ptr, partials.data_ptr(), m, n, k, input_type)
     if (
         packed_config is None
-        and runtime.resolve_tuning_mode("router_gemm") is runtime.TuningMode.EXPANDED
+        and runtime.resolve_tuning_mode(
+            "router_gemm",
+            supports_cost_model=_supports_flagtune_cost_model(_NARROW_MATRIX_TUNER.fn),
+        )
+        is not runtime.TuningMode.DEFAULT
     ):
         # Preserve the split count selected for the end-to-end path. The
         # producer-only tuner does not measure the cost of a different reduce.
         grid = lambda a: (triton.cdiv(m, a["BM"]) * triton.cdiv(n, a["BN"]), splits)
         _NARROW_MATRIX_TUNER[grid](
-            *args, SK=splits, GROUP=group, matrix_instr_nonkdim=16, kpack=2
+            x,
+            weight,
+            partials,
+            m,
+            n,
+            k,
+            input_type,
+            SK=splits,
+            GROUP=group,
+            matrix_instr_nonkdim=16,
+            kpack=2,
         )
     else:
         grid = (triton.cdiv(m, bm) * triton.cdiv(n, bn), splits)
