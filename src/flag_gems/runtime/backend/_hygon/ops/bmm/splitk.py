@@ -25,7 +25,7 @@ from flag_gems.runtime.flagtune import _flagtune_state_key
 from flag_gems.utils import libentry, libtuner
 from flag_gems.utils.libentry import LibTunerRunMode
 
-from ...utils.tuning import SharedGemmTuner, use_tuned_path
+from .gemm import SharedGemmTuner, use_tuned_path
 
 
 @triton.jit

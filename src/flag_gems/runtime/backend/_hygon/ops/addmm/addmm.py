@@ -24,9 +24,8 @@ from flag_gems.runtime.flagtune import _flagtune_state_key
 from flag_gems.utils import broadcastable_to
 from flag_gems.utils.libentry import LibTunerRunMode
 
-from ...utils.tuning import use_tuned_path
 from ..bmm.bmm import check_out_autograd, copy_tensor
-from ..bmm.gemm import launch_compact_gemm, make_compact_gemm_tuner
+from ..bmm.gemm import launch_compact_gemm, make_compact_gemm_tuner, use_tuned_path
 from ..bmm.splitk import (
     launch_small_splitk,
     make_small_splitk_tuner,
