@@ -95,7 +95,7 @@ def select_kernel(dtype, batch, m, n, k):
 @lru_cache(maxsize=16)
 def _supports_native_packing_device(device):
     props = torch.cuda.get_device_properties(device)
-    return getattr(props, "gcnArchName", "").split(":", 1)[0] == "gfx936"
+    return getattr(props, "gcnArchName", "").split(":", 1)[0] in {"gfx936", "gfx938"}
 
 
 def supports_isa(a):
@@ -840,6 +840,7 @@ def _dispatch_bmm(A, B, out):
             and A.is_contiguous()
             and B.is_contiguous()
             and out.is_contiguous()
+            and (_TUNER is None or _TUNER._run_mode == LibTunerRunMode.NORMAL)
         ):
             fp32 = A.dtype == torch.float32
             tn = 32 if fp32 else 64
@@ -860,7 +861,9 @@ def _dispatch_bmm(A, B, out):
             return out
         if launch_small_splitk(A, B, out, tuner=_SMALL_SPLITK_TUNER):
             return out
-        if launch_compact_gemm(A, B, out, tuner=_COMPACT_TUNER):
+        if (
+            _TUNER is None or _TUNER._run_mode == LibTunerRunMode.NORMAL
+        ) and launch_compact_gemm(A, B, out, tuner=_COMPACT_TUNER):
             return out
         if _launch_autotuned(A, B, out):
             return out
@@ -889,13 +892,40 @@ def _validate_inputs(A, B):
         raise RuntimeError(f"bmm does not support {A.dtype}")
 
 
-def bmm(A, B):
-    logger.debug("GEMS_HYGON BMM")
-    _validate_inputs(A, B)
+def _bmm_forward(A, B):
     batch, M, K = A.shape
     N = B.shape[2]
     out = torch.empty((batch, M, N), dtype=A.dtype, device=A.device)
     return _dispatch_bmm(A, B, out)
+
+
+class BmmFunction(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, A, B):
+        ctx.save_for_backward(A, B)
+        return _bmm_forward(A, B)
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, grad):
+        A, B = ctx.saved_tensors
+        # The engine disables grad during backward, so these calls take the
+        # kernel path directly instead of re-entering BmmFunction.
+        grad_A = (
+            _bmm_forward(grad, B.transpose(-1, -2)) if ctx.needs_input_grad[0] else None
+        )
+        grad_B = (
+            _bmm_forward(A.transpose(-1, -2), grad) if ctx.needs_input_grad[1] else None
+        )
+        return grad_A, grad_B
+
+
+def bmm(A, B):
+    logger.debug("GEMS_HYGON BMM")
+    _validate_inputs(A, B)
+    if torch.is_grad_enabled() and (A.requires_grad or B.requires_grad):
+        return BmmFunction.apply(A, B)
+    return _bmm_forward(A, B)
 
 
 # The offline worker can benchmark the complete pipeline through the public op.

@@ -23,6 +23,7 @@ from torch.autograd.function import once_differentiable
 
 from flag_gems.ops.sum import sum_dim
 from flag_gems.runtime import torch_device_fn
+from flag_gems.utils.libentry import LibTunerRunMode
 
 from ..bmm.bmm import check_out_autograd, copy_tensor
 from ..bmm.gemm import launch_compact_gemm, make_compact_gemm_tuner
@@ -120,8 +121,10 @@ def _launch(bias, a, b, beta, alpha, out, bias_strides):
                 tuner=_SMALL_SPLITK_TUNER,
             )
             return out
-        if alpha == beta == 1 and launch_compact_gemm(
-            a, b, out, bias, tuner=_COMPACT_TUNER
+        if (
+            alpha == beta == 1
+            and matmul_tuner.fn._run_mode == LibTunerRunMode.NORMAL
+            and launch_compact_gemm(a, b, out, bias, tuner=_COMPACT_TUNER)
         ):
             return out
         algorithm = _algorithm(batch, m, n, k, a.dtype)
