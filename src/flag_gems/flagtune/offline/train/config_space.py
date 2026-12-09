@@ -44,45 +44,8 @@ _MM_RUNTIME_OPS = {
     },
 }
 
-_HYGON_SHARED_GEMM_OPS = {
-    "hygon_compact": "compact_gemm_hygon",
-    "hygon_small_splitk": "small_splitk_hygon",
-}
-
 _RUNTIME_OPS = {
     "flaggems/mm": _MM_RUNTIME_OPS,
-    "flaggems/addmm": {
-        "hygon": {
-            **_HYGON_SHARED_GEMM_OPS,
-            "hygon_gemm": "addmm_hygon",
-            "hygon_short_k": "addmm_hygon_short_k",
-            "hygon_medium": "addmm_hygon_tiled",
-            "hygon_rowmajor": "addmm_hygon_tiled",
-            "hygon_column": "addmm_hygon_tiled",
-            "hygon_dense_medium": "addmm_hygon_tiled",
-        }
-    },
-    "flaggems/bmm": {
-        "hygon": {**_HYGON_SHARED_GEMM_OPS, "hygon_pipeline": "bmm_hygon"}
-    },
-    "flaggems/baddbmm": {
-        "hygon": {
-            **_HYGON_SHARED_GEMM_OPS,
-            "hygon_gemm": "baddbmm_hygon",
-            "hygon_packed": "baddbmm_packed",
-        }
-    },
-    "flaggems/router_gemm": {
-        "hygon": {
-            "hygon_matrix": "router_gemm_hygon_matrix",
-            "hygon_split": "router_gemm_hygon_split",
-            "hygon_split_generic": "router_gemm_hygon_split",
-            "hygon_aligned_split": "router_gemm_hygon_aligned_split",
-            "hygon_vector": "router_gemm_hygon_vector",
-            "hygon_shared_vector": "router_gemm_hygon_shared_vector",
-            "hygon_narrow_matrix": "router_gemm_hygon_narrow_matrix",
-        }
-    },
     "flaggems/mul": {
         "scalar": "mul",
         "broadcast_2d": "mul_broadcast_2d",
@@ -127,8 +90,6 @@ def runtime_configs_for_variant(
     platform_text = str(platform or runtime.device.vendor_name).lower()
     if "metax" in platform_text or "maca" in platform_text:
         platform_name = "metax"
-    elif platform_text.startswith("hygon-"):
-        platform_name = "hygon"
     elif (
         "nvidia" in platform_text
         or "hopper" in platform_text
