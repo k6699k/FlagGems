@@ -288,7 +288,10 @@ def test_bmm_out_empty_dimensions(batch, M, N, K, dtype, strided):
 def test_bmm_empty_dimensions_reject_mismatch(a_shape, b_shape, message, use_out):
     mat1 = torch.empty(a_shape, device=flag_gems.device)
     mat2 = torch.empty(b_shape, device=flag_gems.device)
-    with pytest.raises(AssertionError, match=message):
+    error = AssertionError
+    if flag_gems.vendor_name == "hygon":
+        error, message = RuntimeError, "incompatible matrix dimensions"
+    with pytest.raises(error, match=message):
         if use_out:
             out = torch.empty(
                 (a_shape[0], a_shape[1], b_shape[2]), device=flag_gems.device

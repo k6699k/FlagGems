@@ -19,12 +19,20 @@ import triton
 import triton.language as tl
 
 from flag_gems.utils import libentry, libtuner
-from flag_gems.utils.triton_version_utils import HAS_TLE
 
 from ...utils.tuning import SharedGemmTuner, use_tuned_path
 
-if HAS_TLE:
+try:
+    import triton.experimental.tle as tle_api
     import triton.experimental.tle.language as tle
+except ImportError:
+    tle_api = None
+    tle = None
+
+SUPPORTS_SHARED_B = tl.constexpr(
+    hasattr(tle_api, "is_tle_supported")
+    and tle_api.is_tle_supported(("gpu.alloc", "gpu.local_ptr"))
+)
 
 
 @triton.jit
@@ -59,6 +67,15 @@ def baddbmm_kernel(
     BATCH: tl.constexpr = 1,
 ):
     pid, batch = tl.program_id(0), tl.program_id(1)
+    # Widen the batch offset before multiplying by a potentially large stride.
+    # Keep the existing 32-bit arithmetic when every batch offset fits.
+    if (
+        (BATCH - 1) * AB >= 2**31
+        or (BATCH - 1) * BB >= 2**31
+        or (BATCH - 1) * CB >= 2**31
+        or (BATCH - 1) * OB >= 2**31
+    ):
+        batch = batch.to(tl.int64)
     gm, gn = tl.cdiv(M, BLOCK_M), tl.cdiv(N, BLOCK_N)
     group = pid // (GROUP_M * gn)
     size = tl.minimum(gm - group * GROUP_M, GROUP_M)
@@ -71,7 +88,8 @@ def baddbmm_kernel(
     rk = tl.arange(0, BLOCK_K)
     ap = A + batch * AB + rows[:, None] * AM + rk[None, :] * AK
     bp = B + batch * BB + rk[:, None] * BK + cols[None, :] * BN
-    if STAGE_SHARED:
+    use_shared_b: tl.constexpr = STAGE_SHARED and SUPPORTS_SHARED_B
+    if use_shared_b:
         shared_b = tle.gpu.alloc(
             (BLOCK_K, BLOCK_N), B.dtype.element_ty, scope=tle.gpu.smem
         )
@@ -83,7 +101,7 @@ def baddbmm_kernel(
         km = (K % BLOCK_K == 0) | (rk + ki * BLOCK_K < K)
         a = tl.load(ap, am & km[None, :], 0)
         b = tl.load(bp, bn & km[:, None], 0)
-        if STAGE_SHARED:
+        if use_shared_b:
             tl.store(local_b, b)
             b = tl.load(local_b)
         acc = tl.dot(a, b, acc, input_precision="ieee", out_dtype=tl.float32)
