@@ -45,6 +45,7 @@ _COST_MODEL_IDENTITIES: Dict[Any, Any] = {}
 _MODEL_LOAD_STARTED: set[Any] = set()
 _MODEL_SOURCE_CONFIGURED = False
 _DEFAULT_FLAGTUNE_LOCAL_MANIFEST = Path(__file__).with_name("manifest.json")
+_ASCEND_SHARED_MODEL_PLATFORM = {"huawei-ascend910b4": "huawei-ascend910-9382"}
 
 
 def _configure_flagtune_model_source() -> None:
@@ -122,6 +123,15 @@ def model_bundle_missing_error() -> Type[BaseException]:
     except ImportError:
         return NoModelBundleMissingError
     return ModelBundleMissingError
+
+
+def model_unavailable_errors() -> Tuple[Type[BaseException], ...]:
+    """Recognize missing models without masking validation or execution failures."""
+    try:
+        from triton.flagtune.runtime.errors import ModelUnavailableError
+    except ImportError:
+        return FileNotFoundError, model_bundle_missing_error()
+    return FileNotFoundError, ModelUnavailableError
 
 
 def flagtune_error_types() -> Tuple[Type[BaseException], ...]:
@@ -229,6 +239,8 @@ def identity_cache_key(
         if hasattr(value, "dtype") and hasattr(value, "device"):
             tensors.append(value)
     platform = f"{vendor_name}:" + ",".join(str(tensor.device) for tensor in tensors)
+    if getattr(tuner, "_flagtune_share_ascend_model", False):
+        platform += ":ascend_shared_model"
     dtype_resolver = getattr(tuner, "_flagtune_dtype_resolver", None)
     dtypes = (
         dtype_resolver(arguments)
@@ -249,7 +261,11 @@ def failure_key(tuner: Any, arguments: Dict[str, Any]) -> Tuple[str, str, str, s
     identity = _COST_MODEL_IDENTITIES.get(key)
     if identity is None:
         return key
-    return identity.platform_key, identity.op_id, identity.variant, identity.dtype_key
+    platform = identity.platform_key
+    if getattr(tuner, "_flagtune_share_ascend_model", False):
+        # A native-only miss must not suppress an opted-in tuner's shared lookup.
+        platform += ":ascend_shared_model"
+    return platform, identity.op_id, identity.variant, identity.dtype_key
 
 
 def runtime_candidates(tuner: Any, op_name: str, kwargs: Dict[str, Any]):
@@ -434,7 +450,21 @@ def load_model(self, identity_key, arguments, infer_tensor_dtypes):
         # Another ordinal of the same product may have discovered this model
         # for the first time during an existing cooldown.
         return None
-    proposer, variant_info = ensure_proposer(model_identity)
+    try:
+        proposer, variant_info = ensure_proposer(model_identity)
+    except model_unavailable_errors():
+        shared_platform = _ASCEND_SHARED_MODEL_PLATFORM.get(model_identity.platform_key)
+        if shared_platform is None or not getattr(
+            self, "_flagtune_share_ascend_model", False
+        ):
+            raise
+        model_identity = ModelIdentity(
+            platform_key=shared_platform,
+            op_id=op_id,
+            variant=variant,
+            dtype_key=model_identity.dtype_key,
+        )
+        proposer, variant_info = ensure_proposer(model_identity)
     return model_identity, proposer, variant_info
 
 
