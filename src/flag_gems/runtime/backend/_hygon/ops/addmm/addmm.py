@@ -25,7 +25,12 @@ from flag_gems.utils import broadcastable_to
 from flag_gems.utils.libentry import LibTunerRunMode
 
 from ..bmm.bmm import check_out_autograd, copy_tensor
-from ..bmm.gemm import launch_compact_gemm, make_compact_gemm_tuner, use_tuned_path
+from ..bmm.gemm import (
+    launch_compact_gemm,
+    launch_tuned_gemm,
+    make_compact_gemm_tuner,
+    use_tuned_path,
+)
 from ..bmm.splitk import (
     launch_small_splitk,
     make_small_splitk_tuner,
@@ -273,9 +278,16 @@ def addmm(bias, mat1, mat2, *, beta=1, alpha=1):
             with guard:
                 args = (mat1, mat2, bias, out, m, n, k)
                 options = {"BK": triton.next_power_of_2(k), "COLUMN_B": column_b}
-                if use_tuned_path(short_k_tuner.fn, A=mat1, B=mat2, Bias=bias, Out=out):
-                    short_k_tuner[lambda cfg: (triton.cdiv(n, cfg["BN"]), m)](
-                        *args, **options
+                tensors = dict(A=mat1, B=mat2, Bias=bias, Out=out)
+                if use_tuned_path(short_k_tuner.fn, **tensors):
+                    launch_tuned_gemm(
+                        short_k_tuner,
+                        lambda cfg: (triton.cdiv(n, cfg["BN"]), m),
+                        tensors,
+                        m,
+                        n,
+                        k,
+                        **options,
                     )
                 else:
                     bn = 32 if k <= 256 else 16

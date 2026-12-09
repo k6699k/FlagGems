@@ -15,7 +15,7 @@
 """Generic and packed GEMM tuning families."""
 
 import time
-from functools import cached_property
+from functools import cached_property, lru_cache
 
 import torch
 import triton
@@ -23,6 +23,7 @@ import triton.language as tl
 
 from flag_gems import runtime
 from flag_gems.flagtune.inference import cost_model
+from flag_gems.runtime.flagtune import _flagtune_state_key
 from flag_gems.utils import libentry, libtuner
 from flag_gems.utils.libentry import (
     LibTuner,
@@ -54,49 +55,136 @@ class SharedGemmTuner(LibTuner.get("flagtune")):
 
 # A fixed launch must stay available on machines without a matching model.
 # Cache the probe by the same device, operator, variant and dtype as LibTuner.
-_model_ready = set()
+_model_ready = {}
 _retry_after = {}
+_tuned_launches = {}
 
 
-def use_tuned_path(tuner, **tensor_args):
-    if (
+def _benchmarking(tuner):
+    return (
         tuner._run_mode is not LibTunerRunMode.NORMAL
         or getattr(tuner, "_benchmark_capture", None) is not None
-    ):
+    )
+
+
+@lru_cache(maxsize=128)
+def _tuning_settings(tuner, state):
+    supports_model = _supports_flagtune_cost_model(tuner)
+    return (
+        runtime.resolve_tuning_mode(
+            tuner._flagtune_op_name, supports_cost_model=supports_model
+        ),
+        runtime.resolve_cost_model_intent(supports_cost_model=supports_model),
+    )
+
+
+def requires_tuned_path(tuner):
+    """Keep an explicitly requested or offline tuning run on its bound variant."""
+    if _benchmarking(tuner):
         return True
-    supported = _supports_flagtune_cost_model(tuner)
-    mode = runtime.resolve_tuning_mode(
-        tuner._flagtune_op_name, supports_cost_model=supported
+    mode, intent = _tuning_settings(tuner, _flagtune_state_key())
+    return (
+        mode is runtime.TuningMode.EXPANDED
+        or intent is runtime.CostModelIntent.REQUIRED
+    )
+
+
+def _model_probe_key(tuner, tensor_args):
+    return tuner, tuple(
+        (name, tensor.device, tensor.dtype) for name, tensor in tensor_args.items()
+    )
+
+
+def can_cache_tuned_launch(tuner, tensor_args, *, probe=None):
+    if _benchmarking(tuner) or getattr(tuner, "shared_config_pre_hook", None):
+        return False
+    disabled = cost_model._COST_MODEL_DISABLED_OPS
+    # Keep a failed identity on the tuner path so its retry can take effect.
+    if not disabled or not _supports_flagtune_cost_model(tuner):
+        return True
+    if probe is None:
+        probe = _model_probe_key(tuner, tensor_args)
+    identity = _model_ready.get(probe)
+    if identity is None:
+        identity = cost_model.failure_key(tuner, tensor_args)
+    return identity not in disabled
+
+
+def use_tuned_path(tuner, *, state=None, probe=None, **tensor_args):
+    if _benchmarking(tuner):
+        return True
+    mode, intent = _tuning_settings(
+        tuner, _flagtune_state_key() if state is None else state
     )
     if mode is not runtime.TuningMode.COST_MODEL:
         return mode is runtime.TuningMode.EXPANDED
-    if (
-        runtime.resolve_cost_model_intent(supports_cost_model=supported)
-        is runtime.CostModelIntent.REQUIRED
-    ):
+    if intent is runtime.CostModelIntent.REQUIRED:
         return True
-    if not cost_model.available()[0]:
+    if probe is None:
+        probe = _model_probe_key(tuner, tensor_args)
+    identity = _model_ready.get(probe)
+    if identity is not None:
+        return not cost_model.is_auto_disabled(*identity)
+    if time.monotonic() < _retry_after.get(probe, 0) or not cost_model.available()[0]:
         return False
     key = cost_model.identity_cache_key(tuner, tensor_args, runtime.device.vendor_name)
-    if cost_model.is_auto_disabled(*cost_model.failure_key(tuner, tensor_args)):
-        return False
-    if key in _model_ready:
-        return True
-    if time.monotonic() < _retry_after.get(key, 0):
-        return False
     try:
         with cost_model.cost_model_boundary("preload"):
             loaded = cost_model.load_model(
                 tuner, key, tensor_args, _infer_tensor_dtypes
             )
     except cost_model.flagtune_error_types():
-        _retry_after[key] = time.monotonic() + cost_model._AUTO_RETRY_SECONDS
+        _retry_after[probe] = time.monotonic() + cost_model._AUTO_RETRY_SECONDS
         return False
     if loaded is None:
         return False
-    _model_ready.add(key)
-    _retry_after.pop(key, None)
+    identity = loaded[0]
+    _model_ready[probe] = (
+        identity.platform_key,
+        identity.op_id,
+        identity.variant,
+        identity.dtype_key,
+    )
+    _retry_after.pop(probe, None)
     return True
+
+
+def launch_tuned_gemm(entry, grid, tensors, *scalars, **options):
+    args = (*tensors.values(), *scalars)
+    tuner = entry.fn
+    specialize = entry._tensor_spec_fn
+    if (
+        specialize is None
+        or not can_cache_tuned_launch(tuner, tensors)
+        or any(type(tensor) is not torch.Tensor for tensor in tensors.values())
+    ):
+        entry.run(*args, grid=grid, warmup=False, **options)
+        return
+    signature = tuple(
+        (tensor.device, tensor.dtype, specialize(tensor, align=True))
+        for tensor in tensors.values()
+    )
+    key = (
+        entry,
+        _flagtune_state_key(),
+        signature,
+        tuple((type(value), value) for value in scalars),
+        tuple(options.items()),
+    )
+    plan = _tuned_launches.get(key)
+    if plan is not None:
+        launch, constants = plan
+        launch(*args, *constants)
+        return
+    binary, meta = entry.run(*args, grid=grid, warmup=False, **options)
+    if tuner.best_config.pre_hook is None and can_cache_tuned_launch(tuner, tensors):
+        names = entry.arg_names
+        launch_grid = grid({**dict(zip(names, args)), **options, **meta})
+        bound = {**meta, **options}
+        constants = tuple(bound[name] for name in names[len(args) :])
+        if len(_tuned_launches) >= 256:
+            _tuned_launches.clear()
+        _tuned_launches[key] = (binary[(launch_grid + (1, 1))[:3]], constants)
 
 
 @triton.jit
@@ -269,7 +357,10 @@ def launch_compact_gemm(a, b, out, bias=None, *, tuner=None):
             triton.cdiv(m, cfg["BLOCK_M"]) * triton.cdiv(n, cfg["BLOCK_N"]),
             batch,
         )
-        tuner[grid](*args, BATCH=batch, matrix_instr_nonkdim=16)
+        tensors = dict(A=a, B=b, Bias=args[2], Out=out)
+        launch_tuned_gemm(
+            tuner, grid, tensors, *args[4:], BATCH=batch, matrix_instr_nonkdim=16
+        )
         return True
     grid = (triton.cdiv(m, bm) * (n // 64), batch)
     baddbmm_kernel[grid](

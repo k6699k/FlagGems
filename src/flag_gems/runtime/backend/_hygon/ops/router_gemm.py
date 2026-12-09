@@ -33,6 +33,8 @@ from flag_gems.utils import libentry, libtuner
 from flag_gems.utils import triton_lang_extension as ext
 from flag_gems.utils.libentry import _supports_flagtune_cost_model
 
+from .bmm.gemm import launch_tuned_gemm, use_tuned_path
+
 __all__ = ["router_gemm"]
 
 
@@ -626,20 +628,15 @@ def _launch_narrow_router(x, weight, out, m, n, k, transposed):
     # avoids HCU tensor specialization on both launches.
     args = (x_ptr, w_ptr, partials.data_ptr(), m, n, k, input_type)
     # Preserve the local Cost Model coverage for packed and narrow inputs.
-    if (
-        runtime.resolve_tuning_mode(
-            "router_gemm",
-            supports_cost_model=_supports_flagtune_cost_model(_NARROW_MATRIX_TUNER.fn),
-        )
-        is not runtime.TuningMode.DEFAULT
-    ):
+    tensors = dict(X=x, W=weight, P=partials)
+    if use_tuned_path(_NARROW_MATRIX_TUNER.fn, **tensors):
         # Preserve the split count selected for the end-to-end path. The
         # producer-only tuner does not measure the cost of a different reduce.
         grid = lambda a: (_ceil_div(m, a["BM"]) * _ceil_div(n, a["BN"]), splits)
-        _NARROW_MATRIX_TUNER[grid](
-            x,
-            weight,
-            partials,
+        launch_tuned_gemm(
+            _NARROW_MATRIX_TUNER,
+            grid,
+            tensors,
             m,
             n,
             k,

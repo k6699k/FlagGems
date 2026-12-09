@@ -27,7 +27,6 @@ import triton
 import triton.language as tl
 
 from flag_gems import runtime
-from flag_gems.flagtune.inference import cost_model
 from flag_gems.runtime import torch_device_fn
 from flag_gems.runtime.flagtune import _flagtune_state_key
 from flag_gems.utils import libentry
@@ -40,7 +39,12 @@ from flag_gems.utils.libentry import (
 )
 
 from . import regular
-from .gemm import launch_compact_gemm, make_compact_gemm_tuner
+from .gemm import (
+    can_cache_tuned_launch,
+    launch_compact_gemm,
+    make_compact_gemm_tuner,
+    use_tuned_path,
+)
 from .splitk import launch_small_splitk, launch_splitk, make_small_splitk_tuner
 
 logger = logging.getLogger(__name__)
@@ -734,15 +738,6 @@ def _device_key(device):
     )
 
 
-def _can_cache_launch(tuner):
-    # Let LibTuner handle automatic fallback and retry as well as offline replay.
-    return (
-        tuner._run_mode == LibTunerRunMode.NORMAL
-        and getattr(tuner, "_benchmark_capture", None) is None
-        and not cost_model._COST_MODEL_DISABLED_OPS
-    )
-
-
 def _launch_autotuned(a, b, out):
     state = _flagtune_state_key()
     if _pipeline_mode(state) is runtime.TuningMode.DEFAULT:
@@ -750,6 +745,12 @@ def _launch_autotuned(a, b, out):
     batch, m, k = a.shape
     n = b.shape[2]
     if k == 0:
+        return False
+    tensors = dict(A=a, B=b, O=out)
+    tuner = _TUNER
+    # BMM validates that all operands share A's device and dtype.
+    probe = (tuner, a.device, a.dtype)
+    if not use_tuned_path(tuner, state=state, probe=probe, **tensors):
         return False
     args = (
         a,
@@ -766,11 +767,9 @@ def _launch_autotuned(a, b, out):
         _device_key(a.device),
     )
     key = (state, a.dtype, b.dtype, out.dtype, *args[3:])
-    arguments = dict(zip(_ARGS, args))
     failed_config = None
     while True:
-        tuner = _TUNER
-        if tuner is not None and _can_cache_launch(tuner):
+        if can_cache_tuned_launch(tuner, tensors, probe=probe):
             cached_config = _LAUNCH_CONFIGS.get(key)
             if cached_config is not None:
                 try:
@@ -780,8 +779,7 @@ def _launch_autotuned(a, b, out):
                     failed_config = cached_config
 
         with _LOCK:
-            tuner = _get_tuner()
-            if _can_cache_launch(tuner):
+            if can_cache_tuned_launch(tuner, tensors, probe=probe):
                 current_config = _LAUNCH_CONFIGS.get(key)
                 if current_config is not None:
                     if current_config is not failed_config:
@@ -790,15 +788,13 @@ def _launch_autotuned(a, b, out):
                     del _LAUNCH_CONFIGS[key]
 
             # Preserve LibTuner's retry across candidate configs on resource errors.
-            tuner.apply_flagtune(arguments)
+            tuner.apply_flagtune(dict(zip(_ARGS, args)))
             if tuner._flagtune_mode is runtime.TuningMode.DEFAULT:
                 return False
             tuner.run(*args)
             config = tuner.best_config
-            if (
-                _can_cache_launch(tuner)
-                and config.pre_hook is None
-                and getattr(tuner, "shared_config_pre_hook", None) is None
+            if config.pre_hook is None and can_cache_tuned_launch(
+                tuner, tensors, probe=probe
             ):
                 if len(_LAUNCH_CONFIGS) >= 128:
                     _LAUNCH_CONFIGS.clear()
