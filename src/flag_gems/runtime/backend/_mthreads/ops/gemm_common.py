@@ -399,8 +399,7 @@ def _make_gemv_tuner(op, variant, entry):
             flagtune_op_name=op,
             flagtune_expand_op_name="mthreads_small_m_gemv",
             flagtune_yaml_path=str(
-                Path(__file__).resolve().parents[1]
-                / "small_m_gemv_mthreads_expand.yaml"
+                Path(__file__).resolve().parents[1] / f"{op}_mthreads_expand.yaml"
             ),
             flagtune_op_id=f"flaggems/{op}",
             flagtune_variant=variant,

@@ -78,3 +78,24 @@ bmm_mthreads_ws:
     panel_width: [1, 2, 3, 4, 6, 8, 12, 16]
     pipeline_stages: [2, 3]
     warps: [16]
+
+mthreads_small_m_gemv:
+  # Short reduction tiles can share one weight tile across adjacent outputs.
+  - &gemv
+    config:
+    param_map:
+      META: {BLOCK_N: block_n, BLOCK_K: block_k}
+      num_stages: stages
+      num_warps: warps
+    block_n: [1, 2, 4, 8, 16]
+    block_k: [64, 128, 256, 512]
+    stages: [1]
+    warps: [2, 4, 8]
+  # Keep the working set bounded while allowing longer K tiles.
+  - <<: *gemv
+    block_n: [1, 2, 4]
+    block_k: [1024, 2048, 4096]
+  - <<: *gemv
+    block_n: [1]
+    block_k: [8192, 16384]
+    warps: [8, 16]
