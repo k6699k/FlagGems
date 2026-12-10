@@ -69,17 +69,19 @@ def _router_tuner(
     )
 
 
+_SPLITK_DEFAULT = triton.Config(
+    {"BLOCK_M": 32, "BLOCK_N": 32, "BLOCK_K": 128}, num_warps=4, num_stages=1
+)
 _splitk = _router_tuner(
-    mm_splitk_kernel.fn.fn,
+    mm_splitk_kernel.jit_function,
     "splitk",
-    [
-        triton.Config(
-            {"BLOCK_M": 32, "BLOCK_N": 32, "BLOCK_K": 128}, num_warps=4, num_stages=1
-        )
-    ],
+    [_SPLITK_DEFAULT],
     ["M", "N", "K", "stride_am", "stride_ak", "stride_bk", "stride_bn"],
     yaml_path=EXPAND_CONFIG_FILENAME,
     expand_name="mm_mthreads_splitk",
+)
+_narrow_splitk = libentry()(
+    libtuner(configs=[_SPLITK_DEFAULT], key=[])(mm_splitk_kernel.jit_function)
 )
 
 
@@ -134,8 +136,6 @@ def _select_route(x, weight, b):
     n = weight.shape[0]
     if not (
         0 < m <= 16384
-        and 32 <= n <= 512
-        and n % 32 == 0
         and 512 <= k <= 8192
         and k % 128 == 0
         and b.shape[0] == k
@@ -148,9 +148,15 @@ def _select_route(x, weight, b):
     ):
         return "generic"
     trans_b = b.stride(0) == 1
+    if n == 8 and trans_b and m <= 4096:
+        # GEMV avoids a reduction launch for small row counts. Split-K reuses
+        # matrix tiles across experts as the row count grows.
+        return "gemv" if m <= 64 else "narrow_splitk"
+    if n < 32 or n > 512 or n % 32:
+        return "generic"
     if m == 1 or (m == 2 and trans_b):
         return "gemv"
-    if m <= 128 and n <= 128:
+    if (m <= 128 and n <= 128) or (trans_b and m <= 256 and n <= 64 and k >= 4096):
         return "splitk"
     if TLE_MM_ON and x.data_ptr() % 16 == 0 and weight.data_ptr() % 16 == 0:
         if m >= 1024 and n >= 256:
@@ -181,13 +187,18 @@ def router_gemm(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
     out = torch.empty((m, n), dtype=torch.float32, device=x.device)
     if route == "gemv":
         return gemv_nt_mm(x, b, n, k, out)
-    if route == "splitk":
-        return mm_small(x, b, out, kernel=_splitk, skip_empty_splits=True)
+    if route in ("splitk", "narrow_splitk"):
+        kernel = _narrow_splitk if route == "narrow_splitk" else _splitk
+        return mm_small(x, b, out, kernel=kernel, skip_empty_splits=True)
     if route == "large":
         return mm_large_half(x, b, m, n, k, trans_b, out)
     if route == "fma":
         return mm_fma(x, b, out)
-    bm, bn, bk = _narrow_tile(m, n, k, route == "stream")
+    if route == "pipe" and trans_b and 512 < m <= 1024 and n <= 128:
+        # Smaller output tiles give long, narrow products more parallel CTAs.
+        bm, bn, bk = 32, 64, 128
+    else:
+        bm, bn, bk = _narrow_tile(m, n, k, route == "stream")
     a_desc = TensorDescriptor.from_tensor(x, [bm, bk])
     b_desc = TensorDescriptor.from_tensor(
         weight if trans_b else b, [bn, bk] if trans_b else [bk, bn]
